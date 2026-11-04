@@ -12,10 +12,20 @@ import psycopg
 import pytest
 
 from secureaccess.db import connect
+from secureaccess.migrations import migrate
+from secureaccess.seed import seed
+
+
+@pytest.fixture(scope="session")
+def seed_ids() -> dict[tuple[str, str], int]:
+    """Bring secureaccess_dev to the current schema and seed state (both idempotent)."""
+    migrate("dev")
+    with connect("dev") as conn:
+        return seed(conn)
 
 
 @pytest.fixture
-def dev_conn() -> Iterator[psycopg.Connection]:
+def dev_conn(seed_ids: dict[tuple[str, str], int]) -> Iterator[psycopg.Connection]:
     """Connection to secureaccess_dev inside a transaction that is always rolled back."""
     conn = connect("dev")
     try:

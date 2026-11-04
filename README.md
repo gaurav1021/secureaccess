@@ -24,7 +24,10 @@ The project is under construction; see `PROGRESS.md` for status.
    .\.venv\Scripts\python.exe scripts\create_databases.py
    .\.venv\Scripts\python.exe scripts\check_connection.py
    .\.venv\Scripts\python.exe scripts\migrate.py --db all
+   .\.venv\Scripts\python.exe scripts\seed.py
    ```
+
+   `seed.py` loads the sample graph into `secureaccess_dev` only, and is safe to run more than once.
 
 4. Run the tests:
 
