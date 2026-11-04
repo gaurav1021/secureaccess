@@ -31,9 +31,6 @@
 --   * Truncation is detected conservatively: a truncated DENY raises even if
 --     the cut-off part of the graph could not have reached the user.
 
-DROP FUNCTION IF EXISTS rebac_cte.check(bigint, text, text, bigint);  -- allow signature changes on re-apply
-
-
 -- Validated depth limit.
 CREATE OR REPLACE FUNCTION rebac_cte._limit()
 RETURNS integer

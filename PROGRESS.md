@@ -1,5 +1,40 @@
 # SecureAccess — Progress Log
 
+## 2026-11-04 — Phase 3 review fixes
+
+The review used real two-connection experiments and a measurement on a random 14.6k-tuple graph, rolled back afterwards. It found two bugs and one hazard, all now fixed.
+
+1. **Concurrent moves could leave two parents** (confirmed bug).
+   - Two transactions moved the same document from f1 to f2 and from f1 to f3 at once, and the document ended with parents f2 *and* f3.
+   - The second mover found f1 already revoked and never saw the first mover's new parent.
+   - **Fix:** `move_object` locks the object's row in `public.objects` first, so moves of the same object run one at a time. After the lock is granted, the next statement's fresh READ COMMITTED snapshot sees the first mover's parent and revokes it.
+2. **A legitimate revoke was rejected with a misleading error** (confirmed bug).
+   - A READ COMMITTED transaction that *started before* a grant committed can see the grant. Revoking it at its own `now()` would invert the interval, so it was refused, but the error said "in the transaction that granted it".
+   - **Fix:** `revoke_tuple` now distinguishes the two cases. `valid_from = now()` means the same transaction; `valid_from > now()` means this transaction started earlier, with the hint "retry in a new transaction".
+   - Both raise SQLSTATE 55000. The adapter exception is renamed `SameTransactionRevoke` → **`RevokeTimeConflict`**.
+   - I chose to refuse rather than adjust the timestamp, because a fudged `valid_to` would corrupt history.
+3. **`020_api.sql` dropped `rebac_cte.check` on every re-apply** (hazard). The drop was unnecessary, and it would fail once anything depended on the function. **Fix:** removed.
+
+### Regression tests
+Both were confirmed to **fail against the old functions** before the fix was applied:
+- `test_concurrent_moves_leave_exactly_one_parent`: waits until `pg_stat_activity` shows the second mover blocked on a lock, so it doesn't depend on timing.
+- `test_revoke_by_transaction_started_before_grant`: also checks that a retry in a new transaction succeeds.
+
+### Measured, not changed (input for Phase 6)
+- **Graph:** random graph with 14,621 tuples, 2,000 users, 200 groups (150 random nesting edges, hence cycles), 500 folders and 5,000 documents.
+- **Indexes:** they are used even after the plan cache switches to generic plans. `check` and `expand` use `rt_history_ix`; `lookup` uses `rt_active_reverse_ix`.
+- **Duplication:** cyclic group nesting makes the (node, depth) deduplication produce a node once per depth level up to 32.
+  - Forward searches: ×4.5–6.0 rows per distinct node.
+  - One reverse search: ×11.0 (60,452 rows for 5,515 nodes).
+- **Latency (mean):** check 32–44 ms, expand 85–134 ms, lookup 650–730 ms.
+  - These are a single exploratory measurement, not benchmark results. They are not for the report.
+- **Depth limit:** forward searches reached depth 32 on cycles, and correctly did **not** raise. Every node at the limit had already been seen at a shallower depth.
+- **Why it isn't changed:** this cost comes from the approved UNION-dedupe design. Avoiding it would need a step-by-step search in PL/pgSQL that visits each node once, which is a different strategy and needs the user's decision.
+
+### Test results
+- `pytest`: **304 passed**, with 2 new regression tests.
+- Dev and bench were verified clean afterwards: dev holds only the seed, and the live functions match the files on disk.
+
 ## 2026-11-04 — Phase 3: Strategy A (recursive CTE)
 
 ### Built

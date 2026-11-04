@@ -4,8 +4,8 @@ from secureaccess.adapters.base import (
     Authorizer,
     DepthLimitExceeded,
     MutationResult,
-    SameTransactionRevoke,
+    RevokeTimeConflict,
 )
 from secureaccess.adapters.cte import CteAdapter
 
-__all__ = ["Authorizer", "CteAdapter", "DepthLimitExceeded", "MutationResult", "SameTransactionRevoke"]
+__all__ = ["Authorizer", "CteAdapter", "DepthLimitExceeded", "MutationResult", "RevokeTimeConflict"]

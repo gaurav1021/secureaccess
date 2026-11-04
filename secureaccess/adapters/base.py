@@ -7,7 +7,7 @@ particular strategy's SQL.
 Error mapping (SQLSTATE -> Python):
     54000 program_limit_exceeded  -> DepthLimitExceeded
     22023 invalid_parameter_value -> ValueError (e.g. undefined relation)
-    55000 object_not_in_prerequisite_state -> SameTransactionRevoke
+    55000 object_not_in_prerequisite_state -> RevokeTimeConflict
 
 Transactions: adapters never commit or roll back. The caller owns the
 connection's transaction mode (autocommit for one transaction per operation).
@@ -32,8 +32,13 @@ class DepthLimitExceeded(RuntimeError):
     """The evaluation hit the configured depth limit; the result is indeterminate."""
 
 
-class SameTransactionRevoke(RuntimeError):
-    """A tuple was revoked in the transaction that granted it (empty validity interval)."""
+class RevokeTimeConflict(RuntimeError):
+    """Revocation would produce an empty or inverted validity interval.
+
+    Raised when the tuple was granted in the same transaction, or when the
+    revoking transaction started before the granting one (retry in a new
+    transaction). Timestamps are transaction start times.
+    """
 
 
 @dataclass(frozen=True)
@@ -56,7 +61,7 @@ def mapped_errors() -> Iterator[None]:
     except errors.InvalidParameterValue as exc:
         raise ValueError(str(exc)) from exc
     except errors.ObjectNotInPrerequisiteState as exc:
-        raise SameTransactionRevoke(str(exc)) from exc
+        raise RevokeTimeConflict(str(exc)) from exc
 
 
 class Authorizer(Protocol):

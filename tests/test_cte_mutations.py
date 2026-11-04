@@ -7,6 +7,8 @@ be revoked. Test entities are fresh and removed afterwards.
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Iterator
 
 import psycopg
@@ -14,7 +16,7 @@ import pytest
 from psycopg import errors
 
 from dbutil import IdMap, cleanup, create_entities
-from secureaccess.adapters import CteAdapter, MutationResult, SameTransactionRevoke
+from secureaccess.adapters import CteAdapter, MutationResult, RevokeTimeConflict
 from secureaccess.db import connect
 
 pytestmark = pytest.mark.db
@@ -84,10 +86,62 @@ def test_revoke_in_granting_transaction_is_rejected(env: tuple[psycopg.Connectio
     with connect("dev") as tx_conn:   # NOT autocommit: one transaction for both calls
         cte = CteAdapter(tx_conn)
         cte.grant("document", doc, "viewer", "user", u1)
-        with pytest.raises(SameTransactionRevoke, match="transaction that granted it"):
+        with pytest.raises(RevokeTimeConflict, match="in the transaction that granted it"):
             cte.revoke("document", doc, "viewer", "user", u1)
         tx_conn.rollback()
     assert versions(conn, doc, "viewer") == []
+
+
+def test_revoke_by_transaction_started_before_grant(env: tuple[psycopg.Connection, CteAdapter, IdMap]) -> None:
+    """Regression (Phase 3 review, finding 2): a READ COMMITTED transaction that began
+    before the grant committed sees the grant, but cannot revoke it without inverting
+    the interval. It must get a specific error, and a retry in a new transaction works."""
+    conn, cte, ids = env
+    doc, u1 = ids[("document", 40)], ids[("user", 1)]
+    with connect("dev") as early:
+        early.execute("SELECT 1")                         # early's transaction (and now()) starts here
+        conn.execute("SELECT pg_sleep(0.01)")
+        cte.grant("document", doc, "viewer", "user", u1)  # committed after early started
+        with pytest.raises(RevokeTimeConflict, match="started before the transaction that granted it"):
+            CteAdapter(early).revoke("document", doc, "viewer", "user", u1)
+        early.rollback()
+    assert cte.revoke("document", doc, "viewer", "user", u1) == MutationResult(0, 1)   # retry succeeds
+
+
+def test_concurrent_moves_leave_exactly_one_parent(env: tuple[psycopg.Connection, CteAdapter, IdMap]) -> None:
+    """Regression (Phase 3 review, finding 1): two concurrent moves of the same document
+    used to leave two active parents. Moves now serialize on the object's row."""
+    conn, cte, ids = env
+    doc, f30, f31, f32 = ids[("document", 40)], ids[("folder", 30)], ids[("folder", 31)], ids[("folder", 32)]
+    cte.grant("document", doc, "parent", "folder", f30)
+    with connect("dev") as a, connect("dev") as b:
+        assert CteAdapter(a).move("document", doc, f31) == MutationResult(1, 1)   # uncommitted, holds the lock
+        b_pid = b.info.backend_pid
+        outcome: dict[str, MutationResult] = {}
+
+        def mover_b() -> None:
+            outcome["b"] = CteAdapter(b).move("document", doc, f32)
+            b.commit()
+
+        worker = threading.Thread(target=mover_b)
+        worker.start()
+        # Wait until PostgreSQL reports B as blocked on a lock (no timing guesswork).
+        for _ in range(500):
+            waiting = conn.execute(
+                "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = %s", (b_pid,)
+            ).fetchone()
+            if waiting and waiting[0]:
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("second mover never blocked on the first mover's lock")
+        a.commit()
+        worker.join(timeout=30)
+        assert not worker.is_alive()
+
+    active = [(r[0], r[1]) for r in versions(conn, doc, "parent") if r[4] is None]
+    assert active == [("folder", f32)]                  # exactly one parent: the last mover's
+    assert outcome["b"] == MutationResult(1, 1)         # B revoked A's parent and granted its own
 
 
 def test_add_and_remove_member(env: tuple[psycopg.Connection, CteAdapter, IdMap]) -> None:
