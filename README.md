@@ -29,8 +29,28 @@ The project is under construction; see `PROGRESS.md` for status.
 
    `seed.py` loads the sample graph into `secureaccess_dev` only, and is safe to run more than once.
 
+   `migrate.py` applies the numbered migrations in `sql/migrations/`. It then re-applies any strategy script in `sql/rebac_cte/`, `sql/rebac_closure/` or `sql/rbac/` whose content has changed.
+
 4. Run the tests:
 
    ```powershell
    .\.venv\Scripts\python.exe -m pytest
    ```
+
+   The property-based database tests commit real transactions and clean up after themselves. Their example count is set by `SECUREACCESS_PROPERTY_EXAMPLES` (default 40):
+
+   ```powershell
+   $env:SECUREACCESS_PROPERTY_EXAMPLES = 200; .\.venv\Scripts\python.exe -m pytest tests\test_cte_property.py
+   ```
+
+## Using Strategy A (recursive CTE)
+
+```sql
+SELECT rebac_cte.check(1, 'viewer', 'document', 8);         -- current state
+SELECT rebac_cte.check_at(1, 'viewer', 'document', 8, now() - interval '1 day');
+SELECT * FROM rebac_cte.lookup(1, 'viewer', 'document');
+SELECT * FROM rebac_cte.expand('viewer', 'document', 8);
+SET rebac_cte.max_depth = 10;                                 -- default 32
+```
+
+If the search would need to go deeper than `rebac_cte.max_depth`, the call raises SQLSTATE 54000 instead of answering. A check never returns a silent FALSE because of the depth limit.

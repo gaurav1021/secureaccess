@@ -1,5 +1,83 @@
 # SecureAccess — Progress Log
 
+## 2026-11-04 — Phase 3: Strategy A (recursive CTE)
+
+### Built
+- **`sql/rebac_cte/010_traversal.sql`:** generic traversal driven by the namespace tables; no graph shape is hardcoded.
+  - `_edges` (forward) and `_reverse_edges` (its exact inverse): one union branch per rewrite kind. Both are single SQL statements, so the planner inlines them into the recursive CTE; `EXPLAIN` confirms this on the seed.
+  - `_reach` and `_reach_reverse`: recursive CTEs that return the minimum depth of every reachable node within the limit.
+  - `max_depth()`: reads the session setting `rebac_cte.max_depth`, default 32.
+- **`sql/rebac_cte/020_api.sql`:** the read API.
+  - `check`, `check_at`, `lookup`, `lookup_at`, `expand`, `expand_at`, plus a diagnostic `min_depth`.
+  - Depth-limit handling, and validation of undefined relations.
+- **`sql/rebac_cte/030_mutations.sql`:** `grant_tuple`, `revoke_tuple`, `add_member`, `remove_member` and `move_object`. Each returns `(tuples_inserted, tuples_revoked)`.
+- **`secureaccess/adapters/`:**
+  - `base.py`: the `Authorizer` protocol, `MutationResult` (with closure counts reserved for Phase 4), and the SQLSTATE→Python error mapping.
+  - `cte.py`: `CteAdapter`.
+- **Migration runner:** now also applies *repeatable* scripts from `sql/rebac_cte/`, `sql/rebac_closure/` and `sql/rbac/`. A new `public.schema_repeatables` table records them, and a script is re-applied when its checksum changes.
+- **Tests (44 new; 302 total):**
+  - `test_cte_handbuilt.py`: every hand-built expectation, including depths. Plus full agreement with the oracle on every triple of every scenario, at every probe time, for check, expand and lookup, both current and historical.
+  - `test_cte_depth_limit.py`: the limit semantics at L = 1..5 on all scenarios, at L = 1..3 on 60 random graphs, and the exact boundary.
+  - `test_cte_mutations.py`: grant, revoke, re-grant, same-transaction revoke, add/remove member, move (two parents, partial, gap-free), and invalid inputs.
+  - `test_cte_property.py`: model-based random mutation sequences, with one committed transaction per mutation. Checked after every mutation:
+    - the database's active tuples equal the model
+    - reported mutation counts equal the model's
+    - `expand` on every node, plus sampled `check` and `lookup`, equal the oracle
+  - At the end of each sequence, `check_at` and `expand_at` at every step's timestamp equal that step's snapshot.
+
+### Approved deviation from Section 4
+- **Cycle handling (4.4)** — approved by the user on 2026-11-04.
+  - **What:** the recursive CTE uses `UNION` deduplication of `(node, depth)` rows, with the depth limit as a hard bound. Section 4.4 says "path tracking or the PostgreSQL CYCLE clause".
+  - **Why:** per-path tracking grows exponentially on diamond-heavy graphs. With dedupe, cycles terminate and the work is polynomial: at most (L+1) × |reachable usersets| rows.
+
+### Decisions not specified in CLAUDE.md
+1. **Depth limit L** (default 32, set per session with `SET rebac_cte.max_depth = n`):
+   - **Depth:** the number of tuple edges followed. `computed_userset` hops are free.
+   - **ALLOW:** returned when the user is reachable at depth ≤ L. That answer is always correct.
+   - **DENY or raise:** otherwise, the call returns FALSE only if the search was **not truncated**. If it was truncated (a node at depth exactly L has a cost-1 edge to something unseen), it raises SQLSTATE **54000** and the adapter raises `DepthLimitExceeded`. There is never a silent FALSE.
+   - **expand and lookup:** they return either the exact answer or 54000, never a partial set.
+   - **L < 1:** rejected with 22023.
+   - **Conservative truncation:** a truncated DENY raises even if the cut-off part could not have reached the user.
+2. **Undefined relations:** an undefined `type#relation` raises SQLSTATE 22023, and the adapter raises `ValueError`. This matches the oracle.
+3. **Historical API beyond `check_at`:** I also exposed `lookup_at` and `expand_at`, plus a diagnostic `min_depth`.
+4. **`lookup` searches in reverse**, outward from the user. `expand` and `check` search forward from the object.
+5. **Mutation semantics:**
+   - `grant_tuple` is idempotent: it returns (0,0) if the tuple is already active.
+   - `revoke_tuple` returns (0,0) when there is nothing to revoke.
+   - Revoking in the granting transaction raises SQLSTATE **55000** with an explanation, instead of letting the CHECK fail.
+   - `move_object` revokes **every** active `parent` tuple except the new one, including odd ones such as a user as parent, then grants the new parent. Revocation and grant share one `now()`, so the handover is gap-free (old `valid_to` = new `valid_from`).
+6. **Function names:** `grant_tuple`, `revoke_tuple`, `add_member`, `remove_member`, `move_object`. `check` is a reserved word, so it must always be schema-qualified (`rebac_cte.check`).
+7. **Adapters** never commit or roll back; the caller owns the transaction mode. `MutationResult.closure_inserted` and `closure_deleted` are `None` for Strategy A.
+8. **Repeatable strategy scripts** (plan item A5): strategy *functions* live in `sql/<strategy>/NNN_*.sql` and are re-applied when changed. Tables still go only in numbered migrations.
+9. **Packaging:** `pyproject.toml` now uses package discovery (`secureaccess*`), so `secureaccess.adapters` is included.
+10. **Test data:**
+    - Tests load fixture graphs with fresh entities, mapped from fixture IDs, inside rolled-back transactions.
+    - Committing tests (mutations and property) delete their own entities and tuples in teardown. This is the only place rows are ever deleted, and it's test cleanup, not a revocation path.
+    - Random graphs are de-duplicated (`db_valid`) before loading, because the schema rightly rejects two identical active tuples.
+
+### Known issues / limitations
+- **Not performance-tuned yet:**
+  - `EXPLAIN` on the seed confirms the edge functions are inlined and that the current-state predicate folds to `valid_to IS NULL`.
+  - Index use on large graphs is unverified until Phase 6.
+  - In particular, a generic plan for `lookup` may not be able to use the partial index `rt_active_reverse_ix`.
+- **Cost of dedupe:** a node can be produced once per depth level, so cyclic graphs may cost up to (L+1)× the number of reachable nodes.
+- **Transaction-time stamps:** timestamps are the transaction start time, not the commit time.
+- **Unversioned namespace:** historical evaluation uses the current namespace.
+- **For Phase 4:**
+  - Strategies share `public.relationship_tuples`. If closure maintenance is trigger-based, Strategy A's write benchmarks would pay for it.
+  - Benchmarks must therefore isolate strategies, for example by giving each strategy its own load in `secureaccess_bench`.
+
+### Test results
+- `pytest`: **302 passed** in 128 s.
+- `test_cte_property.py` also passed at **150 examples** (`SECUREACCESS_PROPERTY_EXAMPLES=150`, 151 s).
+- **Oracle agreement:** 100% on all hand-built scenarios (current and historical) and on all random mutation sequences.
+- **Planted-bug check** (scratch only; the real definitions were restored and verified afterwards). Each planted bug made the tests fail:
+  - inclusive `valid_to` in SQL: 4 failures
+  - `tuple_to_userset` following userset tupleset tuples in SQL: 3 failures
+  - adapter `move` that forgets to revoke old parents: caught by the property test
+- **Failures fixed along the way:**
+  - The random-graph depth test loaded duplicate active tuples, which the schema rejected. The fix was the test-side `db_valid` filter; Strategy A was unchanged.
+
 ## 2026-11-04 — Phase 2: oracle and hand-built fixtures
 
 ### Built

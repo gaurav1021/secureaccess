@@ -8,8 +8,8 @@ version = "0.0.1"
 description = "SecureAccess: relationship-based authorization engine in PostgreSQL (research PoC)"
 requires-python = ">=3.12"
 
-[tool.setuptools]
-packages = ["secureaccess"]
+[tool.setuptools.packages.find]
+include = ["secureaccess*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

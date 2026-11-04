@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from secureaccess import db
-from secureaccess.migrations import ChecksumMismatch, discover, migrate
+from secureaccess.migrations import ChecksumMismatch, discover, discover_repeatables, migrate
 
 
 # --- no database needed -------------------------------------------------------
@@ -63,12 +63,12 @@ def test_migrations_apply_twice(target: str) -> None:
 
 @pytest.mark.db
 def test_migration_files_are_idempotent_raw() -> None:
-    """Execute every migration file twice directly; roll back so nothing persists."""
+    """Execute every migration and repeatable script twice directly; roll back so nothing persists."""
     with db.connect("dev") as conn:
         try:
-            for m in discover():
-                conn.execute(m.sql_text.encode("utf-8"))
-                conn.execute(m.sql_text.encode("utf-8"))
+            for text in [m.sql_text for m in discover()] + [r.sql_text for r in discover_repeatables()]:
+                conn.execute(text.encode("utf-8"))
+                conn.execute(text.encode("utf-8"))
         finally:
             conn.rollback()
 
@@ -83,3 +83,8 @@ def test_edited_migration_is_rejected(tmp_path: Path) -> None:
     first.path.write_text(first.sql_text + "\n-- edited\n", encoding="utf-8")
     with pytest.raises(ChecksumMismatch):
         migrate("dev", tmp_path)
+
+
+def test_repeatable_scripts_are_well_formed() -> None:
+    keys = [r.key for r in discover_repeatables()]
+    assert len(keys) == len(set(keys))
