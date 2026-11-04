@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "secureaccess"
+version = "0.0.1"
+description = "SecureAccess: relationship-based authorization engine in PostgreSQL (research PoC)"
+requires-python = ">=3.12"
+
+[tool.setuptools]
+packages = ["secureaccess"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "db: test requires a PostgreSQL connection configured in .env",
+]
