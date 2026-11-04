@@ -1,5 +1,56 @@
 # SecureAccess — Progress Log
 
+## 2026-11-04 — Phase 2: oracle and hand-built fixtures
+
+### Built
+- `secureaccess/oracle.py`: pure-Python reference authorizer. It contains no SQL.
+  - Data model: `RelationTuple`, `Rewrite` and `Namespace`.
+  - `Oracle` methods: `check`, `check_at`, `expand`, `lookup` and `min_depth`.
+  - Evaluation is a BFS over userset nodes `(type, id, relation)` with a visited set, so cycles terminate.
+  - `min_depth` uses a 0-1 BFS (edges cost either 0 or 1).
+- `secureaccess/oracle_loader.py`: the only bridge from the database to the oracle. It loads the namespace and every tuple version.
+- `tests/fixtures/handbuilt.py`: the spec namespace transcribed by hand (`SPEC_NAMESPACE`) and 12 scenarios with hand-derived expectations: 117 checks, 35 expands and 25 lookups.
+  - Scenarios: seed graph, nested groups, nested folders, group cycle (including a self-containing group), folder cycle, diamond (including a document with two parents), direct grants, editor-implies-viewer, revoke one of two paths, revoke the last path, historical checks and interval boundaries (with a re-grant and a move), and FK-valid tuples that grant nothing.
+- `tests/reference_fixpoint.py`: an independent least-fixpoint evaluator (naive Kleene saturation), used only to cross-check the oracle.
+- Tests:
+  - `test_oracle_handbuilt.py`: every hand-built case, consistency between check, expand and lookup, and rejection of undefined relations.
+  - `test_oracle_fixpoint.py`: Hypothesis, 300 random graphs × 7 time points, oracle compared with the fixpoint evaluator.
+  - `test_oracle_seed_db.py`: the loaded namespace equals the spec, and the seed verdicts hold on the real dev database.
+
+### Decisions not specified in CLAUDE.md
+1. **Edge semantics for FK-valid but meaningless tuples.** These tuples are possible because A1 was not adopted. The fixed semantics, which every strategy must match:
+   - A bare non-user subject in a `this` tuple contributes nothing. Examples: `folder:31#viewer@folder:30`, or `group:11#member@group:10` without `#member`.
+   - `tuple_to_userset` only follows tupleset tuples whose `subject_relation IS NULL`. This matches OpenFGA, where a tupleset must name objects directly.
+   - `tuple_to_userset` only follows a target whose type defines `ttu_relation`. For example, `document#parent@user:1` grants nothing.
+2. **Current-state semantics:**
+   - "Current" (`at = None`) means `valid_to IS NULL`; `valid_from` is ignored.
+   - Historical semantics are `valid_from <= at < valid_to`, with an open end when `valid_to` is NULL.
+3. **Depth definition:** the number of tuple edges followed. `this` and `tuple_to_userset` hops cost 1; `computed_userset` hops cost 0. I replaced the planned `max_depth_used` with `min_depth`, the shortest path. A depth-limited evaluator with limit L must ALLOW exactly when `min_depth <= L`, which gives Strategy A (Phase 3) a precise target. Depth expectations are hand-written for every ALLOW case that has one.
+4. **`expand`** returns a flat set of user IDs, not a userset tree.
+5. **`lookup`** is a brute-force `check` over every object of the type that appears in any tuple. Objects with no tuples can never be accessible, so this is complete.
+6. **Undefined relations:** `check`, `expand` and `lookup` raise `ValueError` for a relation the type doesn't define, rather than returning false.
+7. **Seed fixture IDs:** the seed scenario uses fixture IDs 1–9 (`SEED_IDS`). The DB test remaps them to the real IDs by name, so it doesn't depend on sequence values.
+8. **Fixpoint cross-check:** a second, deliberately different evaluator checks the oracle. Hand-written expectations alone could share a blind spot with the oracle's author.
+
+### Known issues / limitations
+- **Union only:** no intersection or exclusion rewrites.
+- **Unversioned namespace:** historical checks use the current rules.
+- **Scale:** the oracle is unoptimized. It is fine for test graphs, not for XL graphs.
+- **Shared author:** the fixpoint evaluator implements the same edge semantics (decision 1), so it validates the algorithm, not the semantic choices. The choices themselves are pinned by the hand-built scenario `fk_valid_but_meaningless`.
+
+### Test results
+- `pytest`: **258 passed**, with 59 from Phases 0–1.
+  - 117 checks (with `check_at` and depth assertions), 35 expands, 25 lookups
+  - 12 consistency tests, 2 meta tests
+  - 2 fixpoint cross-checks: 300 Hypothesis examples, plus every hand-built scenario at 7 time points
+  - 3 DB-backed seed tests
+- **Seed verdicts on the real dev database:** Gaurav ALLOW, Rahul ALLOW, Priya DENY on Document 101.
+- **Fixture correction during authoring:** one hand-written depth was wrong *before the first run*. In the diamond scenario, user3 viewing folder 31 has depth 4 (31→30→12→11→user3), not 5. I fixed it by re-deriving the path by hand.
+- **Planted-bug check** (in memory only, not committed). The oracle tests catch every planted bug:
+  - an inclusive `valid_to`: 9 failures
+  - TTU following tupleset usersets: 4 failures
+  - `computed_userset` dropped: 21 failures
+
 ## 2026-11-04 — Phase 1: core schema, namespace, seed
 
 ### Built
