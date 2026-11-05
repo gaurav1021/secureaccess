@@ -1,5 +1,74 @@
 # SecureAccess — Progress Log
 
+## 2026-11-04 — Phase 4: Strategy B (materialized closure)
+
+### Built
+- **`006_closure.sql`:** `rebac_closure.closure(user_id, permission, object_type, object_id)`.
+  - PK `closure_pk`: serves `check` (exact probe) and `lookup` (prefix `user, permission, type`).
+  - `closure_object_ix (object_type, object_id, permission, user_id)`: serves `expand` (index-only) and the maintenance reads of "users of a userset".
+- **`sql/rebac_closure/010_graph.sql`:** the graph primitives over current state (`_edges`, `_reverse_edges`), plus:
+  - `_tuple_edges`: the edges one tuple contributes under the namespace rules.
+  - `_ancestors`: unbounded reverse reachability, UNION over nodes.
+  - `_users_of`
+  - `compute_full()`: a reverse search per user, UNION over (user, node).
+  - `diff()`
+- **`sql/rebac_closure/020_api.sql`:** `check`, `lookup`, `expand` as index probes, with the same undefined-relation error as Strategy A.
+- **`sql/rebac_closure/030_mutations.sql`:** `grant_tuple`, `revoke_tuple`, `add_member`, `remove_member`, `move_object`, `rebuild()`. Every mutation returns `(tuples_inserted, tuples_revoked, closure_inserted, closure_deleted)`.
+- **`sql/core/010_tuples.sql`:** a new repeatable directory, applied first. It holds the shared tuple writes `public.tuple_grant`, `public.tuple_revoke` and `public.lock_object`. Strategy A's mutations now call these, with behavior unchanged and all Strategy A tests passing.
+- **`secureaccess/adapters/closure.py`:** `ClosureAdapter`. Its historical methods raise `NotImplementedError`; it also offers `rebuild()` and `diff()`.
+- **Seed:** after adding tuples, `seed.py` runs `rebac_closure.rebuild()`. Test cleanup also deletes the test entities' closure rows.
+- **Tests (35 new; 339 total):**
+  - `test_closure_handbuilt.py`: for every scenario, a full rebuild and incremental grants both match the hand-built expectations and the oracle on every triple. Incremental grants also give `diff()` = ∅.
+  - `test_closure_mutations.py`: hand-derived exact closure counts (folder inheritance, revoking one of two paths then the last one, the **mutual-support cycle**, diamond, move), READ COMMITTED enforcement, a **concurrent-maintainer** regression test, staleness after raw writes plus `rebuild()`, the current-state-only API, and seed consistency.
+  - `test_closure_property.py`: random mutation sequences, committed, including cycles. After **every** mutation:
+    - `diff()` is empty, i.e. incremental equals rebuild
+    - the reported closure counts equal the observed change (exactly; for `move`, the net change)
+    - tuple counts and the database's active tuples equal the model
+    - expand on every node, plus sampled check and lookup, equal the oracle
+  - `tests/modeltest.py`: the harness shared by both strategies' property tests, factored out of Phase 3.
+
+### Decisions not specified in CLAUDE.md
+1. **Maintenance mechanism: explicit procedures, not triggers**, used for every mutation. Justification:
+   - Calls return exact closure counts directly.
+   - `public.relationship_tuples` is shared, so a trigger would make Strategy A's writes pay for closure maintenance and distort its write benchmarks.
+   - Bulk loads call `rebuild()` once.
+   - Cost: writes that bypass these functions leave the closure stale until `rebuild()`. A test demonstrates this.
+2. **Grant: incremental insertion** of ancestors(N) × users(M) for each edge N→M the new tuple contributes. Ancestors are computed on the new graph; users(M) come from the closure. Completeness argument: take the *last* new edge on a simple path (written in the SQL header).
+3. **Revoke: scoped delete-and-rederive (the DRed approach). No path counting.**
+   - The candidates D are ancestors(N) × users(M), computed on the **old** graph before revoking.
+   - R is the least fixpoint, on the new graph, of facts in D supported by a user edge or by a fact *outside* D (or already rederived). Pairs that only support each other around a cycle are therefore removed.
+   - Physically only D \ R is deleted. Rederived rows are never deleted and re-inserted, so `closure_deleted` is the net removal and a revoke inserts nothing.
+   - The overdelete step is logical; nothing is written for it.
+4. **`move_object`:** it grants the new parent *before* revoking the old ones, so rows supported by both parents aren't churned. Counts are summed, which is why the property test checks the net change for moves.
+5. **Concurrency: closure writers are globally serialized.**
+   - Every closure writer, including `rebuild()`, takes one transaction-scoped advisory lock and must run at **READ COMMITTED**; other levels raise SQLSTATE 25000.
+   - Without the lock, two concurrent maintainers can each miss the other's uncommitted rows and lose derived facts. The regression test `test_concurrent_maintainers_do_not_lose_rows` covers this.
+   - This serialization is a real cost of Strategy B.
+6. **Closure scope:** every relation of every type, including `group#member`. That makes it also the transitive group-membership closure that maintenance relies on. No separate intermediate closure was needed.
+7. **No depth limit for Strategy B:** the closure holds the exact, unbounded semantics, which is the oracle's. On graphs deeper than `rebac_cte.max_depth`, Strategy A raises SQLSTATE 54000 where B answers.
+8. **No foreign keys on the closure:** it is derived data, produced only from FK-valid tuples.
+9. **Shared tuple writes moved to `sql/core/`**, so Strategy B doesn't depend on the `rebac_cte` schema. The repeatable order is core → rebac_cte → rebac_closure → rbac.
+10. **Strategy B keeps its own current-state copies of the edge functions**, rather than calling `rebac_cte`'s, for independence and simpler predicates.
+
+### Known issues / limitations
+- **Current state only.** Historical checks come from Strategy A.
+- **Global write serialization.** Closure writes cannot run in parallel.
+- **Sharing with Strategy A:** in a shared database, Strategy A's mutations (and any raw tuple write) do not update the closure. Benchmarks must use one strategy's write path per load, and `rebuild()` after bulk loads.
+- **Not performance-tuned yet.** The size of the candidate set D can be large: revoking a group's grant on a root folder gives users(group) × descendants. This is measured in Phase 6.
+- **Rebuild algorithm:** `compute_full()` runs one reverse search per user. That's simple, but not the fastest possible rebuild, for example one that collapses each strongly connected component first.
+
+### Test results
+- `pytest`: **339 passed** in 104 s.
+- `test_closure_property.py` also passed at **150 examples**.
+- **Gate:** 100% oracle agreement after random mutation sequences including cycles, and incremental equals rebuild after every mutation.
+- **Planted-bug check** (scratch; real definitions restored). Each planted bug made the tests fail:
+  - Rederivation allowed to lean on other candidates (path-counting-like unsoundness): the cycle test, the revoke-paths test and the property test failed.
+  - Ancestors ignoring inverse `tuple_to_userset`: 24 failures.
+  - Revoke without rederivation: 20 failures.
+- **Incident during the planted-bug check:** the third planted bug was broader than intended (`AND true OR …` precedence), so it deleted rows outside the candidate set in committed tests. It wiped the dev seed's 11 closure rows.
+  - The real functions were restored and the closure rebuilt; `diff()` is empty again.
+  - Every check after that ran on the restored state: the full suite (339), the 150-example property run, and consistency checks of dev and bench.
+
 ## 2026-11-04 — Phase 3 review fixes
 
 The review used real two-connection experiments and a measurement on a random 14.6k-tuple graph, rolled back afterwards. It found two bugs and one hazard, all now fixed.

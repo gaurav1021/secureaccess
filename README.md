@@ -54,3 +54,17 @@ SET rebac_cte.max_depth = 10;                                 -- default 32
 ```
 
 If the search would need to go deeper than `rebac_cte.max_depth`, the call raises SQLSTATE 54000 instead of answering. A check never returns a silent FALSE because of the depth limit.
+
+## Using Strategy B (closure table)
+
+```sql
+SELECT rebac_closure.check(1, 'viewer', 'document', 8);       -- primary-key probe
+SELECT * FROM rebac_closure.lookup(1, 'viewer', 'document');
+SELECT * FROM rebac_closure.expand('viewer', 'document', 8);
+SELECT * FROM rebac_closure.grant_tuple('document', 8, 'viewer', 'user', 3);
+-- returns (tuples_inserted, tuples_revoked, closure_inserted, closure_deleted)
+SELECT * FROM rebac_closure.rebuild();   -- full recomputation, e.g. after a bulk load
+SELECT * FROM rebac_closure.diff();      -- empty when the closure matches a rebuild
+```
+
+The closure reflects only writes made through the `rebac_closure` mutation functions. After raw or bulk writes to `public.relationship_tuples`, or writes through Strategy A, run `rebac_closure.rebuild()`. Closure writes need READ COMMITTED isolation and are serialized by one advisory lock. The closure holds current state only; for historical checks use `rebac_cte.check_at`.

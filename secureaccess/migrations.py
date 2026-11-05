@@ -3,8 +3,9 @@
 Purpose:
 1. Apply `sql/migrations/NNN_<name>.sql` in version order, recording each in
    `public.schema_migrations` (tables, indexes, configuration data).
-2. Then apply the *repeatable* scripts in `sql/rebac_cte/`, `sql/rebac_closure/`
-   and `sql/rbac/` (strategy functions, all `CREATE OR REPLACE`), recording each
+2. Then apply the *repeatable* scripts in `sql/core/` (shared functions), then
+   `sql/rebac_cte/`, `sql/rebac_closure/` and `sql/rbac/` (strategy functions,
+   all `CREATE OR REPLACE`), recording each
    in `public.schema_repeatables` and re-applying a script whenever its checksum
    changes - the Flyway "R__" model.
 
@@ -35,7 +36,8 @@ import psycopg
 from secureaccess.db import REPO_ROOT, Target, connect
 
 MIGRATIONS_DIR = REPO_ROOT / "sql" / "migrations"
-REPEATABLE_DIRS: tuple[Path, ...] = tuple(REPO_ROOT / "sql" / d for d in ("rebac_cte", "rebac_closure", "rbac"))
+# Order matters: shared core functions first, then the strategies that call them.
+REPEATABLE_DIRS: tuple[Path, ...] = tuple(REPO_ROOT / "sql" / d for d in ("core", "rebac_cte", "rebac_closure", "rbac"))
 _FILENAME_RE = re.compile(r"^(\d{3})_[a-z0-9_]+\.sql$")
 # Arbitrary constant key for pg_advisory_lock, unique to this project.
 _LOCK_KEY = 0x5EC_ACCE55

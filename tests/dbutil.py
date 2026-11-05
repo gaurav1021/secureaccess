@@ -94,6 +94,10 @@ def cleanup(conn: psycopg.Connection, ids: IdMap) -> None:
         return
     with conn.transaction():
         conn.execute(
+            "DELETE FROM rebac_closure.closure WHERE user_id = ANY(%s) OR object_id = ANY(%s)",
+            (db_ids, db_ids),
+        )
+        conn.execute(
             "DELETE FROM public.relationship_tuples WHERE object_id = ANY(%s) OR subject_id = ANY(%s)",
             (db_ids, db_ids),
         )
