@@ -1,5 +1,40 @@
 # SecureAccess — Progress Log
 
+## 2026-11-16 — Out-of-memory investigation (follow-up to the Phase 4 review)
+
+**Conclusion:** the two out-of-memory failures were caused by system-wide commit exhaustion on the laptop, not by PostgreSQL or this project's SQL. Nothing in the code needs to change. Phase 7 needs an environment check.
+
+**Evidence:**
+1. **PostgreSQL's own dump shows a small backend.** On out-of-memory, PostgreSQL writes the failing backend's memory contexts to its server log (`data/log/postgresql-2026-11-12_000000.log`).
+   - At 16:50:02 (`diff()`) the backend held **45.6 MB** in total; at 16:55:08 (cyclic `rebuild()`) it held **19.8 MB**.
+   - Both failed on routine allocations of 8 MB or less.
+2. **Windows diagnosed a low-memory condition just before each failure.** The Resource-Exhaustion-Detector (System log, event 2004) fired at 16:49:54 and 16:55:00, eight seconds before each failure.
+   - The page file had grown to its maximum, giving a 127.6 GB commit limit, and committed memory was at that limit.
+   - The top consumers it named were explorer.exe (**9.1 GB**), dwm.exe (1.7 GB) and chrome.exe (1.6 GB). PostgreSQL was not among them.
+   - explorer.exe was restarted at 16:56:13 and now uses about 0.8 GB.
+   - The page file's peak *usage* since boot is only 5.2 GB, so most of the ~127 GB was committed without ever being touched.
+   - What committed the rest cannot be determined after the fact: Windows lists only the top three processes, and commit that belongs to no process isn't itemised.
+3. **Monitored re-runs showed no growth from PostgreSQL.** A monitor (scratch script) sampled, every 10 s: committed memory, the sum of all processes' private bytes, every postgres process (mapped to its `pg_stat_activity` entry) and the power source.
+
+| Run | Committed memory | Not attributed to any process | All postgres processes | Largest backend | explorer.exe | Result |
+|---|---|---|---|---|---|---|
+| Quarter scale, full sequence (2 min) | 42.5–43.3 GB | 12.5–12.8 GB | ≤ 82 MB | 46 MB | 0.74–0.84 GB | no error |
+| Full acyclic, the exact sequence that failed (56 min) | 38.7–44.3 GB | 11.9–12.8 GB | ≤ 122 MB | 86 MB | 0.78–0.91 GB | no error; every `diff()` empty |
+
+The full-scale run included the rebuild, the 4.86M-row root-folder grant, the folder move and three full `diff()`s. The laptop was on battery throughout, with no standby gaps.
+
+**Timings from that run (exploratory, on battery):**
+- rebuild: 403 s
+- root-folder grant: 1,141 s (4,858,017 rows inserted)
+- nested-edge revoke: 3.1 s
+- folder move after the grant: 101 s (stale closure statistics inside one transaction; see the previous entry)
+- `diff()`: 240–747 s
+
+**For Phase 7:**
+- The benchmark harness should record free commit memory, the power source and standby events before and after each configuration.
+- It should refuse to start, or flag the configuration, when free commit is low or the machine is on battery.
+- An out-of-memory failure is recorded as a result *with* this context, so an environmental failure is not mistaken for a strategy's cost.
+
 ## 2026-11-16 — Phase 4 review fixes
 
 The review raised three findings. Findings 1 and 2 were confirmed and are fixed, each with a regression test that fails on the committed Phase 4 code. Finding 3 did not reproduce when re-measured carefully. The batched rebuild is kept anyway, because it bounds memory.
