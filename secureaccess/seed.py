@@ -137,5 +137,5 @@ def seed(conn: psycopg.Connection) -> dict[tuple[str, str], int]:
 
 
 def _closure_installed(conn: psycopg.Connection) -> bool:
-    row = conn.execute("SELECT to_regprocedure('rebac_closure.rebuild()') IS NOT NULL").fetchone()
+    row = conn.execute("SELECT to_regprocedure('rebac_closure.rebuild(integer)') IS NOT NULL").fetchone()
     return bool(row and row[0])

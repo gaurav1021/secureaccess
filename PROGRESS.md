@@ -1,5 +1,109 @@
 # SecureAccess — Progress Log
 
+## 2026-11-16 — Phase 4 review fixes
+
+The review raised three findings. Findings 1 and 2 were confirmed and are fixed, each with a regression test that fails on the committed Phase 4 code. Finding 3 did not reproduce when re-measured carefully. The batched rebuild is kept anyway, because it bounds memory.
+
+All measurements below are **exploratory**: random graphs from a scratch generator, each run in a rolled-back transaction in `secureaccess_dev`, usually one run each. They are not benchmark results and not for the report. **Caveat:** the Windows event log shows the laptop entering Modern Standby several times during the long runs, plus power-source changes. One full-scale rebuild measured 11,694 s of wall clock (its other runs took 582–599 s). The full-scale timings are therefore unreliable. The correctness checks are not affected: every `diff()` taken after a mutation was empty, at every scale.
+
+**Graphs.** "Quarter": 500 users, 50 groups (40 nesting edges), 125 folders, 1,250 documents; 3,631 tuples; 497,179 closure rows. "Full": 2,000 users, 200 groups (150 nesting edges), 500 folders, 5,000 documents; about 14,620 tuples; 4,595,338 closure rows with acyclic group nesting, 5,314,303 with cyclic.
+
+### 1. `rebuild()` was not MVCC-safe (confirmed bug, fixed)
+- **Problem:** it used `TRUNCATE`. A REPEATABLE READ reader whose snapshot predated the rebuild saw an **empty** closure and was denied everything. `TRUNCATE` also takes an ACCESS EXCLUSIVE lock.
+- **Fix:** `rebuild(p_batch_size integer DEFAULT 100)` now applies the difference to a full recomputation, one batch of users at a time: it inserts missing rows and deletes extra ones in one statement per batch, then deletes rows whose `user_id` is not a user. It returns the real changes, `(deleted, inserted)`.
+- **Same pattern elsewhere:** `compute_full(integer)` and `diff(integer)` are batched too, and `diff()` also reports `extra` rows for non-users.
+- **Signature cleanup:** the old no-argument signatures are dropped by the repeatable scripts. `seed.py` detects the closure through `rebuild(integer)`. Calls with no argument still work.
+- **Regression tests:**
+  - `test_rebuild_is_safe_for_repeatable_read_readers`, which fails on the old code.
+  - `test_rebuild_removes_extra_rows`.
+  - `test_raw_writes_leave_closure_stale_until_rebuild`, which now asserts `rebuild() == (0, 1)`.
+
+### 2. Revocations with large candidate sets were pathologically slow (confirmed defect, fixed)
+The rederivation (DRed step 3) went through four versions. Only the last is committed.
+
+| Version | What it did | Measured |
+|---|---|---|
+| Phase 4 (committed) | For every candidate, scanned the candidate set D | 137 s for one nested-group revoke at quarter scale |
+| v1 (never committed) | Set-based, recursing over (user, node) pairs | nested edge ~6 s; folder move ~96–110 s (quarter) |
+| v2 (never committed) | One CTE statement: base facts, reachability among candidate *nodes*, flat joins | the nested-edge revoke **hit the 1,500 s timeout** at quarter scale (144,265 candidates) and at full acyclic |
+| final | v2's algorithm, staged in analyzed temp tables | table below |
+
+- **Root cause of v2:** CTEs carry no column statistics.
+  - The planner estimated multi-column joins between CTEs at about 1 row. For example, `kept` was estimated at 1 row and is actually 122,143 rows.
+  - On those estimates it chose a quadratic nested-loop anti-join (traced with session-level `auto_explain`).
+  - Every individual CTE took 10 s or less.
+- **Final version:**
+  - D, its distinct nodes, their new-graph edges, the base facts and reachability are staged in session temp tables (`pg_temp.rc_*`).
+  - Each table is ANALYZEd when |D| ≥ 1000.
+  - Each step is planned only after that (dynamic `EXECUTE`).
+  - The final delete uses `EXCEPT`, a set operation, so it is never a per-row loop.
+  - The correctness argument (R equals the least fixpoint) is in the SQL header.
+- **Candidates are now computed without probing the closure:** D = ancestors(N) × users(M), with no join against the closure.
+  - Every such pair is a closure row: u reaches A through N → M in the old graph.
+  - This removes step 1's dependence on the closure table's statistics. A stale estimate right after a load had turned that probe into a quadratic plan as well.
+- **After the fix (exploratory; full-scale numbers carry the standby caveat):**
+
+| Operation | Quarter | Full, acyclic | Full, cyclic |
+|---|---|---|---|
+| remove nested group edge | 3.1 s (22,122 rows deleted) | 10.3 s (9,602) | 1.2 s (23,591) |
+| move folder #5 | 1.1 s (+8,022 / −5,563) | 22.0 s (+174,155 / −19,597) | 7.6 s (+15,187 / −0) |
+| move a document | 46 ms | 372 ms | 208 ms |
+| remove a user from a group | 23 ms | 325 ms | 61 ms |
+
+- **Cost for small revokes:** about 4–5 ms instead of about 2 ms, measured as a noisy median on a 5-entity graph. This is the staging overhead.
+- **Regression tests:**
+  - `test_large_revoke_with_large_rederived_set_is_fast`: 30,040 candidates, half of them rederived. It fails with a 30 s statement timeout on the committed code and passes on the new code.
+  - `test_revoke_scratch_tables_are_reset_and_bounded`.
+
+### 3. "The full rebuild is several times slower than per-user work" (not reproduced)
+- **The review's claim:** on the full graph, the single all-users query timed out after 300 s, against an estimated ~99 s of per-user work.
+- **Re-measurement:**
+  - Same full acyclic graph, computation only, one run each.
+  - The machine was kept awake for this measurement; the earlier runs were not.
+- **Result:**
+  - The committed single query took **280 s** with a backend peak of **470 MB** private memory.
+  - The batched `compute_full(100)` took **258 s** with a peak of **49 MB**.
+  - Speed is about the same. The real gain is bounded memory: the single query's memory grows with the whole closure.
+- **Why the earlier claim may have been wrong:** the earlier 300 s timeout may also have been distorted by standby. That can't be verified after the fact.
+- **End-to-end rebuild** (computation plus writes):
+  - quarter: 23–43 s across all runs in this session
+  - full acyclic: 582 s and 599 s, plus the 11,694 s standby-affected run
+  - full cyclic: 351 s and 774 s, plus one out-of-memory failure (below)
+  - So at full scale, writing about 4.6M rows costs more than computing them.
+
+### Decisions not specified in CLAUDE.md
+1. **Scratch tables for the rederivation are session-level temp tables, not `ON COMMIT DELETE ROWS`.**
+   - The commit-time truncate of 5 tables and 2 indexes cost about 5 ms per revoking transaction on this machine.
+   - Each call empties the tables with `DELETE`, which writes nothing to the catalog.
+   - Once their total size exceeds 8 MB they are `TRUNCATE`d, because autovacuum never processes temp tables.
+   - The first revoke in a session creates them.
+2. **ANALYZE threshold:** the staged tables are analyzed only when |D| ≥ 1000. Below that, even a quadratic plan is about 10⁶ steps.
+3. **Rebuild and diff batch size:** 100 users by default.
+4. **D is the product ancestors × users,** relying on the closure being complete, which is the invariant every test asserts through `diff()`.
+
+### Known issues / open items (input for Phase 6/7)
+- **Out of memory, twice in one run, cause not identified.**
+  - The final `diff()` at full acyclic scale, after a 4.86M-row grant had doubled the closure inside the same transaction.
+  - The full cyclic `rebuild()`, which had succeeded in the previous run.
+  - At the end of that run the machine had **0.3 GB of free commit memory out of 127.6 GB**.
+  - Not reproduced since: the batched computation's backend peaks at 49 MB at full scale, and at 35 MB for rebuild and diff at quarter scale.
+  - This must be understood before the L/XL runs.
+- **Power state:** standby and power-source changes invalidate long timings. Phase 7 needs the machine on AC power and kept awake, and the harness should record that state.
+- **Grant amplification:** granting a root folder's viewer to one group inserted **4,858,017 closure rows in 918 s** (full acyclic; grant code unchanged by these fixes). At quarter scale it inserted 50,631 rows in 2.5 s.
+  - In the same transaction a later 196-row document move took 73 s, because the closure statistics were stale. That is a measurement artifact; the methodology requires ANALYZE after loads.
+- **Statistics after loads:** maintenance statements still join the closure, so a closure that grew by orders of magnitude without ANALYZE can get bad plans. The regression test ANALYZEs after its load, as the methodology does.
+- **`diff()` is slow at full scale:** 228–646 s, standby-affected. It is a test tool, not a benchmarked operation.
+- **Closure size:** about 4.6M rows (acyclic) and 5.3M rows (cyclic) for about 14.6k tuples, which is about 315–365 rows per tuple. At the planned L (10⁵ tuples) and XL (10⁶ tuples) scales, Strategy B on graphs of this shape may be infeasible. If so, that is a result to record.
+- **Development database bloat:** rolled-back scale runs left the dev closure at 1.6 GB on disk, which once slowed the property test from 5.3 s to 70 s. A `VACUUM FULL` brought it back to 48 kB.
+
+### Test results
+- `pytest`: **343 passed** in 73 s. That is 4 new tests; the existing rebuild-count test was updated.
+- `test_closure_property.py` passed at **150 examples**.
+- Dev and bench were verified clean afterwards:
+  - dev holds only the seed (9 entities, 8 tuples, 11 closure rows, `diff()` empty); bench is empty
+  - the live functions match the files on disk
+  - only the new `rebuild(integer)`, `compute_full(integer)` and `diff(integer)` signatures exist
+
 ## 2026-11-04 — Phase 4: Strategy B (materialized closure)
 
 ### Built

@@ -152,17 +152,19 @@ AS $$
 $$;
 
 
--- Full recomputation from the current tuples: for every user, a reverse search
--- from the user leaf collects every userset containing the user. UNION on
--- (user, node) bounds the work and terminates on cycles.
-CREATE OR REPLACE FUNCTION rebac_closure.compute_full()
+-- Full recomputation, part 1: the closure rows of a BATCH of users. For each
+-- user, a reverse search from the user leaf collects every userset containing
+-- the user; UNION on (user, node) bounds the work and terminates on cycles.
+-- Batching keeps the recursive UNION's hash table small: one all-users query
+-- was measured several times slower than per-user work (Phase 4 review).
+CREATE OR REPLACE FUNCTION rebac_closure._compute_for_users(p_users bigint[])
 RETURNS TABLE (user_id bigint, permission text, object_type text, object_id bigint)
 LANGUAGE sql
 STABLE
 AS $$
     WITH RECURSIVE reach (user_id, node_type, node_id, node_rel) AS (
-        SELECT u.user_id, 'user'::text, u.user_id, NULL::text
-          FROM public.users AS u
+        SELECT b.uid, 'user'::text, b.uid, NULL::text
+          FROM unnest(p_users) AS b(uid)
         UNION
         SELECT r.user_id, e.prev_type::text, e.prev_id::bigint, e.prev_rel::text
           FROM reach AS r
@@ -174,25 +176,73 @@ AS $$
 $$;
 
 
--- Differences between the stored closure and a full recomputation
--- ('missing' = should be present, 'extra' = should not). Empty when consistent.
-CREATE OR REPLACE FUNCTION rebac_closure.diff()
-RETURNS TABLE (kind text, user_id bigint, permission text, object_type text, object_id bigint)
+-- User batches (ascending user_id) of at most p_batch_size users.
+CREATE OR REPLACE FUNCTION rebac_closure._user_batches(p_batch_size integer)
+RETURNS TABLE (batch bigint[])
 LANGUAGE sql
 STABLE
 AS $$
-    WITH truth AS MATERIALIZED (
-        SELECT f.user_id, f.permission, f.object_type, f.object_id FROM rebac_closure.compute_full() AS f
-    )
-    SELECT 'missing'::text, t.user_id, t.permission, t.object_type, t.object_id
-      FROM truth AS t
-     WHERE NOT EXISTS (SELECT 1 FROM rebac_closure.closure AS c
-                        WHERE c.user_id = t.user_id AND c.permission = t.permission
-                          AND c.object_type = t.object_type AND c.object_id = t.object_id)
-    UNION ALL
-    SELECT 'extra'::text, c.user_id, c.permission, c.object_type, c.object_id
-      FROM rebac_closure.closure AS c
-     WHERE NOT EXISTS (SELECT 1 FROM truth AS t
-                        WHERE t.user_id = c.user_id AND t.permission = c.permission
-                          AND t.object_type = c.object_type AND t.object_id = c.object_id)
+    SELECT array_agg(n.user_id ORDER BY n.user_id)
+      FROM (SELECT u.user_id, (row_number() OVER (ORDER BY u.user_id) - 1) / GREATEST(p_batch_size, 1) AS b
+              FROM public.users AS u) AS n
+     GROUP BY n.b
+     ORDER BY n.b
 $$;
+
+
+-- Full recomputation, part 2: every closure row that should exist, batch by batch.
+CREATE OR REPLACE FUNCTION rebac_closure.compute_full(p_batch_size integer DEFAULT 100)
+RETURNS TABLE (user_id bigint, permission text, object_type text, object_id bigint)
+LANGUAGE plpgsql
+STABLE
+AS $$
+DECLARE
+    v_batch bigint[];
+BEGIN
+    FOR v_batch IN SELECT ub.batch FROM rebac_closure._user_batches(p_batch_size) AS ub LOOP
+        RETURN QUERY SELECT f.user_id, f.permission, f.object_type, f.object_id
+                       FROM rebac_closure._compute_for_users(v_batch) AS f;
+    END LOOP;
+END;
+$$;
+DROP FUNCTION IF EXISTS rebac_closure.compute_full();   -- superseded by the batched signature above
+
+
+-- Differences between the stored closure and a full recomputation
+-- ('missing' = should be present, 'extra' = should not). Empty when consistent.
+-- Computed batch by batch; rows for user IDs that are not users are 'extra'.
+CREATE OR REPLACE FUNCTION rebac_closure.diff(p_batch_size integer DEFAULT 100)
+RETURNS TABLE (kind text, user_id bigint, permission text, object_type text, object_id bigint)
+LANGUAGE plpgsql
+STABLE
+AS $$
+DECLARE
+    v_batch bigint[];
+BEGIN
+    FOR v_batch IN SELECT ub.batch FROM rebac_closure._user_batches(p_batch_size) AS ub LOOP
+        RETURN QUERY
+            WITH truth AS MATERIALIZED (
+                SELECT f.user_id, f.permission, f.object_type, f.object_id
+                  FROM rebac_closure._compute_for_users(v_batch) AS f
+            )
+            SELECT 'missing'::text, t.user_id, t.permission, t.object_type, t.object_id
+              FROM truth AS t
+             WHERE NOT EXISTS (SELECT 1 FROM rebac_closure.closure AS c
+                                WHERE c.user_id = t.user_id AND c.permission = t.permission
+                                  AND c.object_type = t.object_type AND c.object_id = t.object_id)
+            UNION ALL
+            SELECT 'extra'::text, c.user_id, c.permission, c.object_type, c.object_id
+              FROM rebac_closure.closure AS c
+             WHERE c.user_id = ANY (v_batch)
+               AND NOT EXISTS (SELECT 1 FROM truth AS t
+                                WHERE t.user_id = c.user_id AND t.permission = c.permission
+                                  AND t.object_type = c.object_type AND t.object_id = c.object_id);
+    END LOOP;
+    -- Rows whose user_id is not (or no longer) a user.
+    RETURN QUERY
+        SELECT 'extra'::text, c.user_id, c.permission, c.object_type, c.object_id
+          FROM rebac_closure.closure AS c
+         WHERE NOT EXISTS (SELECT 1 FROM public.users AS u WHERE u.user_id = c.user_id);
+END;
+$$;
+DROP FUNCTION IF EXISTS rebac_closure.diff();   -- superseded by the batched signature above

@@ -63,8 +63,10 @@ SELECT * FROM rebac_closure.lookup(1, 'viewer', 'document');
 SELECT * FROM rebac_closure.expand('viewer', 'document', 8);
 SELECT * FROM rebac_closure.grant_tuple('document', 8, 'viewer', 'user', 3);
 -- returns (tuples_inserted, tuples_revoked, closure_inserted, closure_deleted)
-SELECT * FROM rebac_closure.rebuild();   -- full recomputation, e.g. after a bulk load
+SELECT * FROM rebac_closure.rebuild();   -- full recomputation, e.g. after a bulk load; returns (deleted, inserted)
 SELECT * FROM rebac_closure.diff();      -- empty when the closure matches a rebuild
 ```
+
+`rebuild()` and `diff()` work in batches of users (optional argument, default 100). `rebuild()` applies only the difference, so readers keep a consistent snapshot while it runs. Run `ANALYZE rebac_closure.closure` after a large rebuild or load.
 
 The closure reflects only writes made through the `rebac_closure` mutation functions. After raw or bulk writes to `public.relationship_tuples`, or writes through Strategy A, run `rebac_closure.rebuild()`. Closure writes need READ COMMITTED isolation and are serialized by one advisory lock. The closure holds current state only; for historical checks use `rebac_cte.check_at`.

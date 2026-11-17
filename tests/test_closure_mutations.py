@@ -116,6 +116,72 @@ def test_move_counts(env: tuple[psycopg.Connection, ClosureAdapter, IdMap]) -> N
     assert ("viewer", "document", d40) not in rows_for(conn, u1)
 
 
+def test_large_revoke_with_large_rederived_set_is_fast(seed_ids: dict) -> None:
+    """Regression (Phase 4 review, finding 2): with ~30k candidates of which half are rederived,
+    the rederivation written as one CTE statement got ~1-row estimates for multi-column joins
+    between CTEs and ran a quadratic nested-loop anti-join (> 1500 s at review scale).
+
+    Graph: folder F with N documents, viewed by G0; G1 is nested in G0; users 0..K-1 are in G1,
+    and users 0..K/2-1 are ALSO direct members of G0. Revoking G0#member@G1#member gives
+    candidates K x (N + 2) = (u, G0#member), (u, F#viewer), (u, doc#viewer); the first half is
+    rederived through the direct membership, the second half is deleted."""
+    n_docs, n_users = 1500, 20
+    keys = ([("user", i) for i in range(n_users)] + [("group", 0), ("group", 1), ("folder", 0)]
+            + [("document", i) for i in range(n_docs)])
+    with connect("dev", autocommit=True) as conn:
+        ids = create_entities(conn, keys)
+        try:
+            cl = ClosureAdapter(conn)
+            g0, g1, f = ids[("group", 0)], ids[("group", 1)], ids[("folder", 0)]
+            users = [ids[("user", i)] for i in range(n_users)]
+            # Document parents first, raw: no user can reach F yet, so the closure is unaffected.
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "INSERT INTO public.relationship_tuples (object_type, object_id, relation, subject_type, subject_id) "
+                    "VALUES ('document', %s, 'parent', 'folder', %s)",
+                    [(ids[("document", i)], f) for i in range(n_docs)])
+            assert cl.grant("folder", f, "viewer", "group", g0, "member").closure_inserted == 0
+            for u in users[: n_users // 2]:
+                assert cl.add_member(g0, "user", u).closure_inserted == n_docs + 2
+            for u in users:
+                assert cl.add_member(g1, "user", u).closure_inserted == 1
+            assert cl.add_member(g0, "group", g1, "member").closure_inserted == (n_users // 2) * (n_docs + 2)
+            # The load grew the closure ~1000x within seconds; refresh statistics as after any load
+            # (methodology: ANALYZE after loads), since later steps still join the closure.
+            conn.execute("ANALYZE rebac_closure.closure")
+
+            conn.execute("SET statement_timeout = '30s'")       # a quadratic plan fails instead of hanging
+            t0 = time.perf_counter()
+            result = cl.remove_member(g0, "group", g1, "member")
+            elapsed = time.perf_counter() - t0
+            conn.execute("RESET statement_timeout")
+            assert result == MutationResult(0, 1, 0, (n_users // 2) * (n_docs + 2))
+            assert elapsed < 15, f"revoke took {elapsed:.1f} s"
+            assert ("viewer", "document", ids[("document", 7)]) in rows_for(conn, users[0])
+            assert rows_for(conn, users[-1]) == {("member", "group", g1)}
+            assert cl.diff() == []
+        finally:
+            cleanup(conn, ids)
+
+
+def test_revoke_scratch_tables_are_reset_and_bounded(dev_conn: psycopg.Connection) -> None:
+    """The rederivation's session temp tables: emptied by DELETE while small (no catalog
+    write: same relfilenode), TRUNCATEd once large (space returned)."""
+    dev_conn.execute("SELECT rebac_closure._scratch_reset()")          # creates them if needed
+    filenode = "SELECT pg_relation_filenode('pg_temp.rc_cand')"
+    small = dev_conn.execute(filenode).fetchone()
+    dev_conn.execute("INSERT INTO pg_temp.rc_cand VALUES (1, 'viewer', 'document', 1)")
+    dev_conn.execute("SELECT rebac_closure._scratch_reset()")
+    assert dev_conn.execute("SELECT count(*) FROM pg_temp.rc_cand").fetchone() == (0,)
+    assert dev_conn.execute(filenode).fetchone() == small                # DELETE path
+    dev_conn.execute("INSERT INTO pg_temp.rc_cand SELECT g, 'viewer', 'document', g "
+                     "FROM generate_series(1, 200000) AS g")
+    assert dev_conn.execute("SELECT pg_total_relation_size('pg_temp.rc_cand')").fetchone()[0] > 8 * 1024 * 1024
+    dev_conn.execute("SELECT rebac_closure._scratch_reset()")
+    assert dev_conn.execute("SELECT count(*) FROM pg_temp.rc_cand").fetchone() == (0,)
+    assert dev_conn.execute("SELECT pg_total_relation_size('pg_temp.rc_cand')").fetchone()[0] < 1024 * 1024
+
+
 def test_writes_require_read_committed(env: tuple[psycopg.Connection, ClosureAdapter, IdMap]) -> None:
     _, _, ids = env
     with connect("dev") as rr:
@@ -163,9 +229,35 @@ def test_raw_writes_leave_closure_stale_until_rebuild(dev_conn: psycopg.Connecti
         "VALUES ('document', %s, 'viewer', 'user', %s)", (ids[("document", 40)], ids[("user", 1)]))
     assert cl.check(ids[("user", 1)], "viewer", "document", ids[("document", 40)]) is False
     assert cl.diff() == [("missing", ids[("user", 1)], "viewer", "document", ids[("document", 40)])]
-    deleted, inserted = cl.rebuild()
-    assert inserted == deleted + 1
+    assert cl.rebuild() == (0, 1)     # rebuild applies only the difference
     assert cl.check(ids[("user", 1)], "viewer", "document", ids[("document", 40)]) is True
+
+
+def test_rebuild_removes_extra_rows(dev_conn: psycopg.Connection) -> None:
+    ids = create_entities(dev_conn, [("user", 1), ("group", 10), ("document", 40)])
+    cl = ClosureAdapter(dev_conn)
+    # A row with no derivation, and a row whose user_id is not a user at all.
+    dev_conn.execute("INSERT INTO rebac_closure.closure VALUES (%s, 'viewer', 'document', %s), "
+                     "(%s, 'viewer', 'document', %s)",
+                     (ids[("user", 1)], ids[("document", 40)], ids[("group", 10)], ids[("document", 40)]))
+    assert {r[0] for r in cl.diff()} == {"extra"} and len(cl.diff()) == 2
+    assert cl.rebuild() == (2, 0)
+    assert cl.diff() == []
+
+
+def test_rebuild_is_safe_for_repeatable_read_readers(seed_ids: dict) -> None:
+    """Regression (Phase 4 review, finding 1): rebuild() used TRUNCATE, which is not
+    MVCC-safe; a REPEATABLE READ reader whose snapshot predated the rebuild saw an
+    EMPTY closure and was denied everything."""
+    g, doc = seed_ids[("user", "Gaurav")], seed_ids[("document", "Document 101")]
+    with connect("dev") as reader, connect("dev", autocommit=True) as writer:
+        reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        reader.execute("SELECT count(*) FROM public.users")      # snapshot taken; closure untouched
+        ClosureAdapter(writer).rebuild()                          # commits
+        rows_now = writer.execute("SELECT count(*) FROM rebac_closure.closure").fetchone()
+        assert ClosureAdapter(reader).check(g, "viewer", "document", doc) is True
+        assert reader.execute("SELECT count(*) FROM rebac_closure.closure").fetchone() == rows_now
+        reader.rollback()
 
 
 def test_current_state_only_and_validation(dev_conn: psycopg.Connection, seed_ids: dict) -> None:
