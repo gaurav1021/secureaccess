@@ -43,12 +43,18 @@ class RevokeTimeConflict(RuntimeError):
 
 @dataclass(frozen=True)
 class MutationResult:
-    """Rows written by one mutation. Closure counts are None for strategies without a closure."""
+    """Rows written by one mutation.
+
+    derived_inserted / derived_deleted count rows of the strategy's derived
+    structure (write amplification): closure rows for rebac_closure, assignment
+    rows (user_roles + role_permissions) for rbac, None for rebac_cte, which
+    derives nothing.
+    """
 
     tuples_inserted: int
     tuples_revoked: int
-    closure_inserted: int | None = None
-    closure_deleted: int | None = None
+    derived_inserted: int | None = None
+    derived_deleted: int | None = None
 
 
 @contextmanager

@@ -122,20 +122,25 @@ def _insert_tuple_if_absent(conn: psycopg.Connection, t: SeedTuple, ids: dict[tu
 def seed(conn: psycopg.Connection) -> dict[tuple[str, str], int]:
     """Load the seed graph in one transaction. Returns {(type, name): id}.
 
-    Tuples are bulk-inserted directly, so Strategy B's closure is then brought
-    up to date with rebac_closure.rebuild() if any seed tuple was added.
+    Tuples are bulk-inserted directly, so the derived stores of Strategies B
+    (closure) and C (RBAC assignments) are then reconciled with their
+    rebuild() functions. Both apply only the difference, so this is cheap on
+    the seed-sized dev database and a no-op when nothing changed.
     """
     ids: dict[tuple[str, str], int] = {}
     with conn.transaction():
         for entity_type, name in SEED_ENTITIES:
             existing = find_entity(conn, entity_type, name)
             ids[(entity_type, name)] = existing if existing is not None else _create_entity(conn, entity_type, name)
-        added = sum(_insert_tuple_if_absent(conn, t, ids) for t in SEED_TUPLES)
-        if added and _closure_installed(conn):
+        for t in SEED_TUPLES:
+            _insert_tuple_if_absent(conn, t, ids)
+        if _installed(conn, "rebac_closure.rebuild(integer)"):
             conn.execute("SELECT * FROM rebac_closure.rebuild()")
+        if _installed(conn, "rbac.rebuild()"):
+            conn.execute("SELECT * FROM rbac.rebuild()")
     return ids
 
 
-def _closure_installed(conn: psycopg.Connection) -> bool:
-    row = conn.execute("SELECT to_regprocedure('rebac_closure.rebuild(integer)') IS NOT NULL").fetchone()
+def _installed(conn: psycopg.Connection, signature: str) -> bool:
+    row = conn.execute("SELECT to_regprocedure(%s) IS NOT NULL", (signature,)).fetchone()
     return bool(row and row[0])

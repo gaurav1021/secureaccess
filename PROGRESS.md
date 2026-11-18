@@ -1,5 +1,105 @@
 # SecureAccess — Progress Log
 
+## 2026-11-17 — Phase 5: Strategy C (RBAC baseline)
+
+### Built
+- **`007_rbac.sql`:** the RBAC0 tables.
+  - `rbac.roles (role_kind 'group' | 'user', source_id)`, with an FK to `entities`.
+  - `rbac.permissions (action, object_type, object_id)`, with FKs to `entities` and `namespace_relations`.
+  - `rbac.user_roles` and `rbac.role_permissions`.
+  - Indexes for every access path: `permissions_object_uq`, `role_permissions_pk`, `role_permissions_permission_ix`, `user_roles_pk`, `user_roles_role_ix`, `roles_source_uq`.
+- **`sql/rbac/010_graph.sql`:** the graph-to-RBAC mapping and its maintenance machinery.
+  - Strategy C's own copies of the edge functions.
+  - The affected-set collection, the desired-state computation, and applying the difference.
+  - `rbac.diff()` and `rbac.stats()` (the expressiveness metric).
+- **`sql/rbac/020_api.sql`:** `check`, `lookup`, `expand`.
+  - Objects use the classic RBAC0 join: permission → role_permissions → user_roles.
+  - Group membership is answered from `user_roles`.
+  - Same undefined-relation error as A and B.
+- **`sql/rbac/030_mutations.sql`:** `grant_tuple`, `revoke_tuple`, `add_member`, `remove_member`, `move_object` and `rebuild()`. Each returns `(tuples_inserted, tuples_revoked, rbac_inserted, rbac_deleted)`.
+- **`secureaccess/adapters/rbac.py`:** `RbacAdapter`, which also offers `rebuild()`, `diff()` and `stats()`, plus the `RbacStats` dataclass.
+- **`MutationResult`:** its fields `closure_inserted` / `closure_deleted` are renamed `derived_inserted` / `derived_deleted`. They mean closure rows for B, assignment rows for C, and `None` for A. The SQL column names are unchanged.
+- **Seed:** `seed.py` now always reconciles both derived stores (`rebac_closure.rebuild()` and `rbac.rebuild()`). Both apply only the difference, so this is a no-op when nothing changed. Before, the closure was rebuilt only when seed tuples were added, which would never have built the RBAC state of an existing seed.
+- **Test cleanup** also removes the test entities' RBAC rows.
+- **Test refactor:** the scenario verification moved from the closure test into the shared `tests/scenario_check.py`, used by B and C.
+- **Tests (37 new; 380 total):**
+  - `test_rbac_handbuilt.py`: every hand-built scenario, via `rebuild()` and via incremental grants. The hand-built expectations hold, the results equal the oracle on every triple, and `diff()` is empty.
+  - `test_rbac_mutations.py`:
+    - hand-derived exact assignment counts: CLAUDE.md's "document into a shared folder" example, nested-group flattening, a **cyclic** group pair, revoking one of two paths and then the last one, and a move
+    - READ COMMITTED enforcement and a concurrent-maintainer regression test
+    - staleness after raw writes, `rebuild()` removing extra rows and unused catalogue rows, and `rebuild()` being safe for REPEATABLE READ readers
+    - the current-state-only API
+    - the seed mapping and its expressiveness counts
+  - `test_rbac_property.py`: the shared `modeltest` harness (random graphs including cycles, diamonds and the odd FK-valid tuple shapes). After **every** committed mutation:
+    - the results agree with the oracle
+    - `diff()` is empty
+    - the reported assignment counts equal the observed change
+    - the tuple counts equal the model
+
+### The mapping
+- **Roles:** one per group, plus a singleton role per user who holds a direct grant.
+- **`user_roles(g)`:** every user reachable from `group:g#member` (nested groups flattened).
+- **`role_permissions`:** role(g) holds permission P (an object node `type:id#action`) when P reaches `g#member` by a path with no group node in between. A singleton role(u) holds P when P reaches u with no group node at all.
+- **Exactness:** every path from P to u is either group-free (a singleton role) or has a first group K, whose prefix and suffix are exactly these two assignments. So `check` = `user_roles ⋈ role_permissions` equals the oracle on the full union-only model, cycles included. The argument is in the SQL header.
+- **What gets expanded:** folder inheritance and the editor/owner implications end up in `role_permissions`.
+- **Seed example:** 2 group roles (engineering, hr), 1 singleton role (Gaurav, who owns Project Alpha), 6 permissions in use, 4 `user_roles` rows and 8 `role_permissions` rows. The hand derivation is in the test docstring.
+
+### Decisions not specified in CLAUDE.md
+1. **Singleton roles for direct user grants.** RBAC0 has no direct user-to-permission assignment, so a user's direct grant needs a role of their own. These roles count in the expressiveness metric.
+2. **Group membership is answered from `user_roles`.** Groups are roles, not permissions, so `group#member` has no permission rows.
+3. **Every folder/document relation is an action, including `parent`.** The FK-valid odd shapes (for example `document#parent@user`) give users a `parent` permission, as in the oracle.
+4. **Maintenance recomputes, rather than deleting and re-deriving.** A tuple edge N → M can change only two things:
+   - the flattened membership of the groups that reach N
+   - the roles of the object nodes that reach N without passing a group
+
+   Each mutation recomputes exactly those from the tuples and makes the stored assignments equal to them (EXCEPT-based delete, then insert). Because every affected part is recomputed from scratch, cycles need no special handling, and there is no path counting.
+5. **My reading of "mutations operate on the RBAC tables directly" (CLAUDE.md 4.6).**
+   - Each mutation applies its changes straight to the RBAC tables, in the same transaction, rather than leaving them to a rebuild.
+   - It reports the real assignment rows written.
+   - Like Strategies A and B, it also writes the shared tuple. That is the source of truth RBAC needs to know what to remove when one of several paths is revoked.
+6. **Write-cost counting:** the counts cover assignment rows only (`user_roles` + `role_permissions`), including a new singleton role's self-assignment. Catalogue rows (`roles`, `permissions`) are created on first use and not counted; `rbac.stats()` reports them.
+7. **Catalogue cleanup only in `rebuild()`.** Incremental maintenance never deletes roles or permissions. `rebuild()` removes unused ones, so `stats()` is canonical only right after a rebuild.
+   - This was found during the planted-bug check: a planted bug created singleton roles that outlived its restoration.
+8. **Foreign keys only on the catalogue.** The two assignment tables have none, matching the closure table (derived data written only by the maintenance code). This keeps write costs comparable.
+9. **Same patterns as Strategy B:**
+   - explicit procedures, not triggers
+   - one transaction-scoped advisory lock (a different key) and READ COMMITTED for writers
+   - session temp tables (`pg_temp.rbac_*`) for the recomputation, analyzed once they hold 1000 rows or more
+   - `move_object` grants the new parent before revoking the old ones
+10. **`rebuild()` is not batched:** RBAC assignments are per role, not per user, so they are much smaller than the closure.
+
+### Known issues / limitations
+- **Current state only.** Historical checks come from Strategy A.
+- **Global write serialization**, as in Strategy B.
+- **Stale after other writes:** the RBAC tables are stale after raw tuple writes or other strategies' mutations until `rbac.rebuild()`.
+- **One relation per group:** the role of a group stands for `group#member`, which assumes groups have exactly one relation. That is true for the configured namespace.
+- **Not performance-tuned yet.**
+  - Affected groups and affected object nodes are found by two separate reverse walks from the same node.
+  - Each affected node's forward walk is recomputed in full.
+  - Phase 6 will measure both.
+- **Planted-bug result A is not a test gap.** A planted variant that computes the affected sets *after* the revoke passed every test. With this namespace every tuple contributes at most one edge N → M, and a path reaching N never uses N's own outgoing edge, so the two orders are equivalent. Computing the sets before the revoke is the order that stays correct for tuples contributing several edges; this is documented in the SQL.
+- **Environment, needs a decision before Phase 6.**
+  - Since about 19:32 on 2026-11-17, Windows **Smart App Control blocks psycopg's compiled module** (`psycopg_binary/pq.cp314-win_amd64.pyd`), per the Code Integrity log.
+  - All Phase 5 runs used psycopg's pure-Python implementation instead, with PostgreSQL's own `libpq.dll`. That was set per command (`PSYCOPG_IMPL=python`, PostgreSQL's `bin` on `PATH`) and not saved in the project.
+  - Correctness is unaffected. Client-side latency is not: Phase 6/7 timings would include the pure-Python driver's overhead.
+  - I did not change any security setting.
+
+### Test results
+- `pytest`: **380 passed** in 172 s (pure-Python psycopg driver; see above).
+- `test_rbac_property.py` passed at **150 examples**.
+- **Gate:** 100% agreement with the oracle on current-state checks, plus incremental state equal to the full mapping, after every mutation of random sequences including cycles.
+- **Planted-bug check** (scratch; real definitions restored and re-migrated; dev seed reconciled afterwards). Each planted bug was run against the RBAC tests:
+
+| Planted bug | Result |
+|---|---|
+| B: nested groups not flattened | 9 failures |
+| C: permission walk not stopping at the first group (over-assignment that still answers every check correctly) | 3 failures: exact counts, seed expressiveness, property counts |
+| D: affected permissions limited to the changed node | 10 failures + 1 error |
+| E: stale `role_permissions` never deleted | 5 failures + 2 errors |
+| A: affected sets computed after the revoke | 0 failures: equivalent here (see Known issues) |
+
+- **Clean state:** dev and bench were verified afterwards. dev holds only the seed, `diff()` is empty for B and C, and the live functions match the files on disk. bench is empty.
+
 ## 2026-11-16 — Out-of-memory investigation (follow-up to the Phase 4 review)
 
 **Conclusion:** the two out-of-memory failures were caused by system-wide commit exhaustion on the laptop, not by PostgreSQL or this project's SQL. Nothing in the code needs to change. Phase 7 needs an environment check.

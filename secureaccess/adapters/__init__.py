@@ -8,6 +8,7 @@ from secureaccess.adapters.base import (
 )
 from secureaccess.adapters.closure import ClosureAdapter
 from secureaccess.adapters.cte import CteAdapter
+from secureaccess.adapters.rbac import RbacAdapter, RbacStats
 
 __all__ = ["Authorizer", "ClosureAdapter", "CteAdapter", "DepthLimitExceeded", "MutationResult",
-           "RevokeTimeConflict"]
+           "RbacAdapter", "RbacStats", "RevokeTimeConflict"]

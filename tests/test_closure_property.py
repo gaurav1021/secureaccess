@@ -59,12 +59,12 @@ def test_closure_agrees_with_oracle_and_rebuild_under_random_mutations(
                     continue
                 after = closure_rows(conn, db_ids)
                 res = h.last
-                assert res is not None and res.closure_inserted is not None and res.closure_deleted is not None
+                assert res is not None and res.derived_inserted is not None and res.derived_deleted is not None
                 if operation[0] == "move":
-                    assert res.closure_inserted - res.closure_deleted == len(after) - len(before), (step, operation, res)
+                    assert res.derived_inserted - res.derived_deleted == len(after) - len(before), (step, operation, res)
                 else:
-                    assert res.closure_inserted == len(after - before), (step, operation, res)
-                    assert res.closure_deleted == len(before - after), (step, operation, res)
+                    assert res.derived_inserted == len(after - before), (step, operation, res)
+                    assert res.derived_deleted == len(before - after), (step, operation, res)
                 assert closure.diff() == [], (step, operation)            # incremental == rebuild
                 assert_current_state(h, rnd, (step, operation))           # agreement with the oracle
         finally:

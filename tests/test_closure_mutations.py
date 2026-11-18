@@ -140,12 +140,12 @@ def test_large_revoke_with_large_rederived_set_is_fast(seed_ids: dict) -> None:
                     "INSERT INTO public.relationship_tuples (object_type, object_id, relation, subject_type, subject_id) "
                     "VALUES ('document', %s, 'parent', 'folder', %s)",
                     [(ids[("document", i)], f) for i in range(n_docs)])
-            assert cl.grant("folder", f, "viewer", "group", g0, "member").closure_inserted == 0
+            assert cl.grant("folder", f, "viewer", "group", g0, "member").derived_inserted == 0
             for u in users[: n_users // 2]:
-                assert cl.add_member(g0, "user", u).closure_inserted == n_docs + 2
+                assert cl.add_member(g0, "user", u).derived_inserted == n_docs + 2
             for u in users:
-                assert cl.add_member(g1, "user", u).closure_inserted == 1
-            assert cl.add_member(g0, "group", g1, "member").closure_inserted == (n_users // 2) * (n_docs + 2)
+                assert cl.add_member(g1, "user", u).derived_inserted == 1
+            assert cl.add_member(g0, "group", g1, "member").derived_inserted == (n_users // 2) * (n_docs + 2)
             # The load grew the closure ~1000x within seconds; refresh statistics as after any load
             # (methodology: ANALYZE after loads), since later steps still join the closure.
             conn.execute("ANALYZE rebac_closure.closure")
@@ -197,7 +197,7 @@ def test_concurrent_maintainers_do_not_lose_rows(env: tuple[psycopg.Connection, 
     conn, cl, ids = env
     g, f, u1 = ids[("group", 10)], ids[("folder", 30)], ids[("user", 1)]
     with connect("dev") as t1, connect("dev") as t2:
-        assert ClosureAdapter(t1).add_member(g, "user", u1).closure_inserted == 1
+        assert ClosureAdapter(t1).add_member(g, "user", u1).derived_inserted == 1
         pid2 = t2.info.backend_pid
         outcome: dict[str, MutationResult] = {}
 

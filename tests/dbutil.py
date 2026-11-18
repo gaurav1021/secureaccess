@@ -97,6 +97,21 @@ def cleanup(conn: psycopg.Connection, ids: IdMap) -> None:
             "DELETE FROM rebac_closure.closure WHERE user_id = ANY(%s) OR object_id = ANY(%s)",
             (db_ids, db_ids),
         )
+        # Strategy C: assignments involving the test entities, then their catalogue rows.
+        conn.execute(
+            """DELETE FROM rbac.role_permissions
+                WHERE role_id IN (SELECT r.role_id FROM rbac.roles AS r WHERE r.source_id = ANY(%s))
+                   OR permission_id IN (SELECT p.permission_id FROM rbac.permissions AS p WHERE p.object_id = ANY(%s))""",
+            (db_ids, db_ids),
+        )
+        conn.execute(
+            """DELETE FROM rbac.user_roles
+                WHERE user_id = ANY(%s)
+                   OR role_id IN (SELECT r.role_id FROM rbac.roles AS r WHERE r.source_id = ANY(%s))""",
+            (db_ids, db_ids),
+        )
+        conn.execute("DELETE FROM rbac.permissions WHERE object_id = ANY(%s)", (db_ids,))
+        conn.execute("DELETE FROM rbac.roles WHERE source_id = ANY(%s)", (db_ids,))
         conn.execute(
             "DELETE FROM public.relationship_tuples WHERE object_id = ANY(%s) OR subject_id = ANY(%s)",
             (db_ids, db_ids),

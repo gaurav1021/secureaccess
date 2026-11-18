@@ -70,3 +70,30 @@ SELECT * FROM rebac_closure.diff();      -- empty when the closure matches a reb
 `rebuild()` and `diff()` work in batches of users (optional argument, default 100). `rebuild()` applies only the difference, so readers keep a consistent snapshot while it runs. Run `ANALYZE rebac_closure.closure` after a large rebuild or load.
 
 The closure reflects only writes made through the `rebac_closure` mutation functions. After raw or bulk writes to `public.relationship_tuples`, or writes through Strategy A, run `rebac_closure.rebuild()`. Closure writes need READ COMMITTED isolation and are serialized by one advisory lock. The closure holds current state only; for historical checks use `rebac_cte.check_at`.
+
+## Using Strategy C (RBAC baseline)
+
+```sql
+SELECT rbac.check(1, 'viewer', 'document', 8);       -- permission -> roles -> (user, role) probe
+SELECT * FROM rbac.lookup(1, 'viewer', 'document');
+SELECT * FROM rbac.expand('viewer', 'document', 8);
+SELECT * FROM rbac.grant_tuple('document', 8, 'viewer', 'user', 3);
+-- returns (tuples_inserted, tuples_revoked, rbac_inserted, rbac_deleted): user_roles + role_permissions rows
+SELECT * FROM rbac.rebuild();   -- full mapping, e.g. after a bulk load; returns (deleted, inserted)
+SELECT * FROM rbac.diff();      -- empty when the RBAC tables match the full mapping
+SELECT * FROM rbac.stats();     -- roles and assignments (expressiveness metric); canonical right after rebuild()
+```
+
+The relationship graph is mapped to RBAC0 (`rbac.roles`, `rbac.permissions`, `rbac.user_roles`, `rbac.role_permissions`):
+
+- **Roles:** one role per group, plus a singleton role for each user who holds a direct grant.
+- **`user_roles`:** nested groups are flattened, so a user is assigned to every group role whose membership includes them, directly or transitively.
+- **`role_permissions`:** folder inheritance and editor/owner implications are expanded.
+
+The mapping is exact for the configured namespace, cycles included. The argument is in `sql/rbac/010_graph.sql`.
+
+As with Strategy B:
+
+- The RBAC tables reflect only writes made through the `rbac` mutation functions; run `rbac.rebuild()` after other writes.
+- Writes need READ COMMITTED isolation and are serialized by one advisory lock.
+- Only the current state is held.
