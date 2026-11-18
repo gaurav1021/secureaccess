@@ -6,11 +6,14 @@ allow-list guard without touching a real database.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from secureaccess import db
+from secureaccess import db, driver
 from secureaccess.migrations import ChecksumMismatch, discover, discover_repeatables, migrate
 
 
@@ -83,6 +86,23 @@ def test_edited_migration_is_rejected(tmp_path: Path) -> None:
     first.path.write_text(first.sql_text + "\n-- edited\n", encoding="utf-8")
     with pytest.raises(ChecksumMismatch):
         migrate("dev", tmp_path)
+
+
+def test_configured_psycopg_driver_is_active() -> None:
+    """Every run uses the driver selected by secureaccess/driver.py (PSYCOPG_IMPL, default python)."""
+    info = driver.active_implementation()
+    assert info["implementation"] == os.environ["PSYCOPG_IMPL"]
+
+
+def test_driver_refuses_a_mismatched_earlier_import() -> None:
+    """psycopg imported first with another implementation must fail loudly, not run on the wrong driver."""
+    other = "binary" if os.environ["PSYCOPG_IMPL"] == "python" else "python"
+    code = ("import sys, types; fake = types.ModuleType('psycopg'); "
+            f"fake.pq = types.SimpleNamespace(__impl__={other!r}); sys.modules['psycopg'] = fake; "
+            "import secureaccess")
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env={**os.environ}, cwd=Path(__file__).resolve().parent.parent)
+    assert proc.returncode != 0 and "import secureaccess before psycopg" in proc.stderr
 
 
 def test_repeatable_scripts_are_well_formed() -> None:

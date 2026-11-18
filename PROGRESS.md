@@ -1,5 +1,31 @@
 # SecureAccess — Progress Log
 
+## 2026-11-17 — Phase 5 follow-up: psycopg driver selection
+
+**Decision (user, 2026-11-17):** use psycopg's **pure-Python implementation**, rather than change Windows Smart App Control, which blocks the compiled module of `psycopg[binary]`.
+
+**Built:**
+- **`secureaccess/driver.py`:** runs when the `secureaccess` package is imported, before psycopg is first imported.
+  - Loads `.env`.
+  - Defaults `PSYCOPG_IMPL=python`.
+  - Prepends `PG_BIN_DIR` (default `C:\Program Files\PostgreSQL\18\bin`, which holds PostgreSQL's own `libpq.dll`) to *this process's* PATH. Nothing system-wide changes.
+  - If psycopg was already imported with a different implementation, it raises instead of running on the wrong driver.
+  - `active_implementation()` returns the psycopg version, the implementation and the libpq version, for `results/env.json`.
+- **Import order:** `tests/conftest.py` and `scripts/create_databases.py` now import `secureaccess` before psycopg.
+- **Docs:** `.env.example` documents `PSYCOPG_IMPL` / `PG_BIN_DIR`; the README setup explains the default and how to switch back to the compiled driver (`PSYCOPG_IMPL=binary`).
+- **Tests (2 new):**
+  - the configured driver is the active one
+  - an earlier mismatched import fails loudly (run in a subprocess)
+
+**For Phase 6/7:**
+- The benchmark harness must record `driver.active_implementation()` in `results/env.json`.
+- The report must state that client-side latencies include the pure-Python driver's overhead.
+- That overhead applies equally to every strategy, but it shifts absolute numbers.
+
+**Test results:**
+- `pytest` passes, **382 passed**, from a fresh shell with no driver variables set.
+- `check_connection.py`, `migrate.py` and `create_databases.py` also run unmodified.
+
 ## 2026-11-17 — Phase 5: Strategy C (RBAC baseline)
 
 ### Built

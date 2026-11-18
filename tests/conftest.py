@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-import psycopg
-import pytest
+import secureaccess  # noqa: F401  # first: selects the psycopg driver (secureaccess/driver.py)
+
+import psycopg  # noqa: E402
+import pytest  # noqa: E402
 
 from secureaccess.db import connect
 from secureaccess.migrations import migrate

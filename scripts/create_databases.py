@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import sys
 
-from psycopg import sql
+from secureaccess.db import connect, database_name  # first: selects the psycopg driver
 
-from secureaccess.db import connect, database_name
+from psycopg import sql  # noqa: E402
 
 
 def main() -> int:

@@ -18,6 +18,12 @@ The project is under construction; see `PROGRESS.md` for status.
 
 2. Copy `.env.example` to `.env` and fill in `PGUSER` and `PGPASSWORD`. The file must be named exactly `.env`, not `.env.txt`.
 
+   **psycopg driver:** the project uses psycopg's pure-Python implementation by default, with the PostgreSQL installation's own `libpq.dll` (`PG_BIN_DIR`, default `C:\Program Files\PostgreSQL\18\bin`).
+   - Why: on the development machine, Windows Smart App Control blocks the compiled module that `psycopg[binary]` ships.
+   - The selection happens when the `secureaccess` package is imported (`secureaccess/driver.py`). Code that imports psycopg itself must import `secureaccess` first.
+   - To use the compiled driver where it isn't blocked, set `PSYCOPG_IMPL=binary` in `.env`.
+   - Benchmark results record which implementation was used, because the pure-Python driver adds client-side overhead to every query.
+
 3. Create the databases, check the connection and apply the migrations:
 
    ```powershell
