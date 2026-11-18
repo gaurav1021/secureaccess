@@ -1,0 +1,42 @@
+-- rebac_closure check_allow_depth11: status=ok 
+
+duration: 0.061 ms  plan:
+Query Text: NOT EXISTS (SELECT 1
+                     FROM public.namespace_relations AS nr
+                    WHERE nr.object_type = p_object_type
+                      AND nr.relation = p_relation)
+Result  (cost=8.17..8.18 rows=1 width=1) (actual time=0.058..0.059 rows=1.00 loops=1)
+  Buffers: shared hit=2
+  InitPlan 1
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..8.17 rows=1 width=0) (actual time=0.056..0.056 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'document'::text) AND (relation = 'viewer'::text))
+          Heap Fetches: 1
+          Index Searches: 1
+          Buffers: shared hit=2
+
+duration: 1.249 ms  plan:
+Query Text: SELECT rebac_closure._require_relation(p_object_type, p_permission)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=1.247..1.247 rows=1.00 loops=1)
+  Buffers: shared hit=132
+
+duration: 0.069 ms  plan:
+Query Text: EXISTS (SELECT 1
+                     FROM rebac_closure.closure AS c
+                    WHERE c.user_id = p_user_id
+                      AND c.permission = p_permission
+                      AND c.object_type = p_object_type
+                      AND c.object_id = p_object_id)
+Result  (cost=4.44..4.45 rows=1 width=1) (actual time=0.068..0.068 rows=1.00 loops=1)
+  Buffers: shared hit=4
+  InitPlan 1
+    ->  Index Only Scan using closure_object_ix on closure c  (cost=0.41..4.44 rows=1 width=0) (actual time=0.067..0.067 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'document'::text) AND (object_id = '313'::bigint) AND (permission = 'viewer'::text) AND (user_id = '101'::bigint))
+          Heap Fetches: 0
+          Index Searches: 1
+          Buffers: shared hit=4
+
+duration: 2.167 ms  plan:
+Query Text: SELECT rebac_closure.check($1, $2, $3, $4)
+Query Parameters: $1 = '101', $2 = 'viewer', $3 = 'document', $4 = '313'
+Result  (cost=0.00..0.26 rows=1 width=1) (actual time=2.164..2.165 rows=1.00 loops=1)
+  Buffers: shared hit=254

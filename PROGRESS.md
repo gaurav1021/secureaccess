@@ -1,5 +1,104 @@
 # SecureAccess — Progress Log
 
+## 2026-11-17 — Phase 6: generator and benchmark harness
+
+### Built
+- **`secureaccess/generator.py`:** seeded, parameterized graphs. Four shapes × four scales (S ≈ 10³ … XL ≈ 10⁶ tuples), with group nesting depth, folder depth, fanout, cycle rate and multi-path rate as shape parameters. Bulk load with COPY.
+  - **Composition** (documented in the module): users are 0.15·T, each in 2 groups; there are users/10 groups; folders carry ~0.05·T parent tuples, documents ~0.35·T; grants follow viewer/editor/owner = 70/20/10 %.
+  - **Size:** actual tuple counts are 96–97 % of the target.
+  - **Generation time:** XL generates in about 1 s.
+  - **Safety:** `reset_bench` refuses any database other than `secureaccess_bench`.
+- **`secureaccess/workload.py`:** deterministic workloads that are identical for every strategy.
+  - **Checks:** 50 % allow and 50 % deny. Allows are spread round-robin over path depths, using the oracle's new `expand_with_depth`, so every realized depth is represented. Denies use the same sampled objects.
+  - **Lookups and expands.**
+  - **Write pairs:** each write is a "do" plus an "undo" that restores the current state. There are seven types: grant/revoke a user on a document, grant/revoke a group on a folder, add/remove a member, and move a document.
+- **`secureaccess/benchmark.py`, plus `scripts/run_benchmarks.py`:** the Section 6 harness. Per configuration it runs these phases:
+  - load and derive, with load times, storage per table split into heap and indexes, and the expressiveness metric
+  - reads
+  - plans
+  - writes, recording latency and rows touched
+  - mixed read:write ratios 1000:1, 100:1, 10:1 and 1:1
+  - consistency, under READ COMMITTED and REPEATABLE READ
+  - verification that B and C equal a full recomputation
+
+  Profiles: `full` (the Section 6 numbers) and `smoke` (small counts).
+- **`secureaccess/oracle.py`:** `expand_with_depth`, which returns users with their minimum depth in one 0-1 BFS.
+- **Strategy C change (fairness).** The first smoke run showed RBAC grants costing several times Strategy B's: 15–30 ms against 3–15 ms at S. RBAC grants recomputed the affected part, while B inserts incrementally.
+  - **Change:** RBAC grants now insert incrementally too.
+    - `user_roles`: (users of M) × (groups reaching N).
+    - `role_permissions`: (roles of M) × (object nodes reaching N with no group in between).
+    - Users and roles of M are read from the stored assignments. Soundness and completeness are argued in `sql/rbac/010_graph.sql`.
+  - **Result:** a small RBAC grant now takes ~2 ms.
+  - **Revocations** still recompute.
+  - **Verification:** all 37 RBAC tests pass, including the property test (`diff()` and exact counts after every mutation). Two planted bugs in the new code were caught:
+    - F, ignoring ancestor groups: 4 failures + 3 errors
+    - G, ignoring object ancestors: 9 failures + 1 error
+- **Tests (26 new; 408 total):**
+  - `test_generator.py`: determinism, size within ±10 %, type and namespace validity of every tuple, and per-shape structure (level counts, cycles only in `cyclic`, multi-path share). Each shape's S graph is also COPY-loaded into a rolled-back dev transaction, where A, B and C agree with the oracle on 200 checks.
+  - `test_workload.py`:
+    - `expand_with_depth` equals `min_depth`, on random graphs
+    - checks are exactly 50/50, correct, deterministic and round-robin over depths
+    - every write pair restores the state
+    - harness helpers
+    - errors are recorded as results (`depth_limit`, `timeout`, `error`)
+
+### Decisions not specified in CLAUDE.md
+1. **Write pairs.** Each write is followed by its inverse, executed through the same strategy, so all three derived stores stay valid between strategies without reloading. A revoke-and-re-grant leaves one revoked history row behind; current state is unchanged.
+   - **If an undo fails** (e.g. a timeout), it is retried once without a timeout. A second failure aborts the configuration, because the state would then be inconsistent.
+2. **Seven write types.** Grants and revokes appear in two forms each (user → document, and the amplifying group → folder), plus add/remove member and move document. Moves use single-parent documents, so one move restores them.
+3. **Check targets:** 70 % documents and 30 % folders, with viewer/editor/owner = 60/25/15 %. `group#member` checks are not in the check workload.
+4. **Lookups and expands** (500 each in `full`) are benchmarked as well. Section 6 lists only checks, but these are interface operations; their results are recorded as sizes.
+5. **Reads are interleaved.** Each repetition opens one connection per strategy (warm-up of 500 checks each). The workloads then run in blocks of 250 operations, cycling through the strategies in an order rotated per block.
+   - **Why:** consecutive passes of the same 400 checks varied up to 2.6× on this machine (hybrid CPU, Balanced power plan, background load). Interleaving makes such drift affect every strategy alike.
+6. **Mixed workload:** 2,002 operations per ratio and strategy. Write slots alternate the "do" and the "undo" of a pair, so reads run against the changed state between them.
+7. **Consistency experiment.** A probe user gets a direct grant, which is the only path. The reader checks it in a loop inside one transaction at the given isolation level, while the writer revokes and commits after ⅓ of the run. Every check is recorded with its start and end time, plus one check in a new transaction afterwards.
+8. **Plans** are captured with *session-level* `auto_explain` (`LOAD`, then `SET auto_explain.*`), which records the nested statements inside the functions. No server configuration is changed.
+9. **Connections and timeouts:**
+   - autocommit, one transaction per operation
+   - `prepare_threshold = 0`, so server-side prepared statements are used from the first call
+   - `statement_timeout` 30 s per operation and 1 h for building derived state
+   - timeouts, depth limits and errors are recorded as statuses
+10. **Environment guard.** The harness refuses to start on battery power (`--allow-battery` overrides this and is recorded). Before and after every configuration it records the power source, power plan, CPU load and free commit memory.
+11. **Output format:** the per-operation files are gzip-compressed CSV (`.csv.gz`, about 10× smaller); the summary files are plain CSV.
+12. **Loaded tuples are valid from a fixed past timestamp** (2000-01-01), so later revocations never conflict.
+
+### Gate: smoke benchmark at S (`results/smoke/`)
+- **The run:** the `full` profile at scale S, all four shapes and all three strategies, on mains power. It took 48 minutes, 21:36–22:24.
+- **Recorded environment (`env.json`):** the psycopg pure-Python driver, git `09fe91f` plus the uncommitted Phase 6 code (this commit). The output was compressed afterwards, losslessly, with row counts re-verified.
+- **Completeness:** every configuration completed for every strategy.
+  - Per configuration: 54,000 reads, 12,600 writes, 24,030 mixed operations and 18,880–22,687 consistency events.
+  - **Every operation's status is `ok`**: no timeouts, no errors, no depth-limit failures.
+- **Correctness during the benchmark:** all **180,000 checks agreed with the oracle**. Every write pair's undo succeeded, and after every configuration `diff()` was empty for B and C.
+- **Consistency:** READ COMMITTED readers saw no ALLOW in any check that started after the revoke committed, for all strategies. REPEATABLE READ readers saw ALLOW until their transaction ended. A new transaction saw DENY.
+- **Exploratory medians** (smoke data, not for the report; the environment caveats below apply):
+
+| Configuration | Check C / B / A (ms) | Lookup C / B / A (ms) |
+|---|---|---|
+| shallow_wide | 0.10 / 0.10 / 2.2 | 0.30 / 0.21 / 3.3 |
+| deep_narrow | 0.15 / 0.14 / 4.4 | 1.3 / 0.9 / 37 |
+| cyclic | 0.14 / 0.13 / 6.5 | 1.2 / 0.9 / 281 |
+| diamond_heavy | 0.14 / 0.13 / 3.9 | 0.9 / 0.7 / 27 |
+
+- **Realized check depths at S:** shallow_wide 1–4, diamond_heavy 1–8, cyclic 1–11, deep_narrow 1–13. deep_narrow's possible maximum is 25, but at S the grants are dense enough that the nearest granted ancestor is close.
+
+### Known issues / decisions needed before Phase 7
+- **Measurement environment.**
+  - The CPU (Intel Core Ultra 7 258V) is hybrid, with performance and efficiency cores. The power plan is Balanced, and background CPU load ranged from 17 to 82 % during the run.
+  - Consecutive passes of the same checks varied up to 2.6×.
+  - Switching to the "Best performance" power mode and closing heavy applications would reduce this. It is a system setting, so it is the user's decision.
+- **PostgreSQL server configuration** is at its defaults: shared_buffers 128 MB, work_mem 4 MB, effective_cache_size 4 GB, jit on. Keeping or tuning them is the user's decision (CLAUDE.md rule 6).
+- **L/XL feasibility.**
+  - Strategy B's closure at L is expected to be very large; the review graph gave ~315 rows per tuple.
+  - Building the oracle and workload in Python at XL needs time and memory.
+  - Section 6 allows fewer checks for XL only. Phase 7 needs per-scale budgets.
+- **Driver:** latencies include the pure-Python psycopg driver's overhead.
+- **Smart App Control once blocked a compiled pandas module** (`pandas._libs.window.indexers`). Later imports worked, so the blocks appear intermittent. This is a risk for Phase 8's `analysis.py`.
+- **Strategy A in the cyclic shape:** lookups take 281 ms at S. This is the expected cost of UNION dedupe over (node, depth) on cycles, measured in the Phase 3 review.
+
+### Test results
+- `pytest`: **408 passed** in 153 s.
+- **Gate:** the smoke benchmark at scale S completes for all strategies (above).
+
 ## 2026-11-17 — Phase 5 follow-up: psycopg driver selection
 
 **Decision (user, 2026-11-17):** use psycopg's **pure-Python implementation**, rather than change Windows Smart App Control, which blocks the compiled module of `psycopg[binary]`.

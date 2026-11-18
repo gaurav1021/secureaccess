@@ -26,22 +26,33 @@
 --   implications (computed_userset) are thereby expanded into
 --   role_permissions; group membership itself is answered from user_roles.
 --
--- MAINTENANCE (recompute the affected part, then apply the difference): a
+-- GRANT (incremental insertion, as Strategy B): for every edge N -> M of the
+-- new tuple, insert
+--   user_roles:       (u, role(g)) for g a group in ancestors(N), u in users(M);
+--   role_permissions: (role, P) for P in _object_ancestors(N) (only when N is
+--                     not a group), role in roles(M);
+-- where users(M) and roles(M) are read from the STORED assignments
+-- (_users_of, _roles_of). Sound: every inserted pair composes a path through
+-- the new edge. Complete: on a simple path through the LAST new edge, the
+-- suffix M -> ... uses only old edges, so the stored assignments answer it;
+-- the prefix ... -> N is found in the new graph.
+--
+-- REVOKE (recompute the affected part, then apply the difference): a
 -- tuple contributes edges N -> M (_tuple_edges). Only these change:
 --   * user_roles of the groups g with g#member reaching N (any path);
 --   * role_permissions of the object nodes P reaching N by a path with no
 --     group node (nothing is affected when N is itself a group node, because
 --     permission paths stop at the first group).
--- For a grant the affected sets are computed after inserting the tuple; for a
--- revoke, before revoking it (reachability only shrinks). With the configured
--- namespace every tuple contributes at most one edge, and a path reaching N
--- never uses N's own outgoing edge, so both orders give the same sets (a
--- planted "after the revoke" variant passed every test); computing them first
--- is the order that stays correct for tuples contributing several edges. The affected parts
--- are recomputed from the tuples (pg_temp.rbac_*) and the stored assignments
--- are made equal to them (EXCEPT-based delete, then insert). Because each
--- affected part is recomputed from scratch, cycles need no special handling;
--- there is no path counting.
+-- The affected sets are computed before revoking (reachability only shrinks).
+-- With the configured namespace every tuple contributes at most one edge, and
+-- a path reaching N never uses N's own outgoing edge, so computing them after
+-- would give the same sets (a planted "after the revoke" variant passed every
+-- test); computing them first stays correct for tuples contributing several
+-- edges. The affected parts are recomputed from the tuples (pg_temp.rbac_*)
+-- and the stored assignments are made equal to them (EXCEPT-based delete, then
+-- insert). Because each affected part is recomputed from scratch, cycles need
+-- no special handling; there is no path counting. rebuild() uses the same
+-- machinery over every group and every object node.
 --
 -- Known limitations:
 --   * Current state only; historical checks are served by Strategy A.
@@ -165,6 +176,72 @@ AS $$
 $$;
 
 
+-- Object nodes whose userset includes the given (non-group) node's by a path
+-- with no group node, including itself: the permissions whose roles can
+-- change when an edge leaving this node changes.
+CREATE OR REPLACE FUNCTION rbac._object_ancestors(p_type text, p_id bigint, p_rel text)
+RETURNS TABLE (object_type text, object_id bigint, action text)
+LANGUAGE sql
+STABLE
+AS $$
+    WITH RECURSIVE anc (node_type, node_id, node_rel) AS (
+        SELECT p_type::text, p_id::bigint, p_rel::text
+         WHERE p_type <> 'group'
+        UNION
+        SELECT r.prev_type::text, r.prev_id::bigint, r.prev_rel::text
+          FROM anc AS a
+         CROSS JOIN LATERAL rbac._reverse_edges(a.node_type, a.node_id, a.node_rel) AS r
+         WHERE r.prev_type <> 'group'
+    )
+    SELECT anc.node_type, anc.node_id, anc.node_rel FROM anc
+$$;
+
+
+-- Users of a node according to the STORED RBAC assignments (exact, by the
+-- MAPPING): a user leaf is itself; a group's users are its role's flattened
+-- membership; an object node's users are the users of the roles holding it.
+CREATE OR REPLACE FUNCTION rbac._users_of(p_type text, p_id bigint, p_rel text)
+RETURNS TABLE (user_id bigint)
+LANGUAGE sql
+STABLE
+AS $$
+    SELECT p_id WHERE p_rel IS NULL AND p_type = 'user'
+    UNION
+    SELECT ur.user_id
+      FROM rbac.roles AS r
+      JOIN rbac.user_roles AS ur ON ur.role_id = r.role_id
+     WHERE p_type = 'group' AND r.role_kind = 'group' AND r.source_id = p_id
+    UNION
+    SELECT ur.user_id
+      FROM rbac.permissions AS p
+      JOIN rbac.role_permissions AS rp ON rp.permission_id = p.permission_id
+      JOIN rbac.user_roles AS ur ON ur.role_id = rp.role_id
+     WHERE p_type NOT IN ('group', 'user')
+       AND p.object_type = p_type AND p.object_id = p_id AND p.action = p_rel
+$$;
+
+
+-- First roles (by source) reached from a node, according to the STORED
+-- assignments: a user leaf is its singleton role, a group node its group role,
+-- an object node the roles holding it as a permission.
+CREATE OR REPLACE FUNCTION rbac._roles_of(p_type text, p_id bigint, p_rel text)
+RETURNS TABLE (role_kind text, source_id bigint)
+LANGUAGE sql
+STABLE
+AS $$
+    SELECT 'user'::text, p_id WHERE p_rel IS NULL AND p_type = 'user'
+    UNION
+    SELECT 'group'::text, p_id WHERE p_type = 'group'
+    UNION
+    SELECT r.role_kind, r.source_id
+      FROM rbac.permissions AS p
+      JOIN rbac.role_permissions AS rp ON rp.permission_id = p.permission_id
+      JOIN rbac.roles AS r ON r.role_id = rp.role_id
+     WHERE p_type NOT IN ('group', 'user')
+       AND p.object_type = p_type AND p.object_id = p_id AND p.action = p_rel
+$$;
+
+
 -- Session scratch tables for maintenance, rebuild() and diff(). Created on
 -- first use in a session; emptied at the start of every use. Not ON COMMIT
 -- DELETE ROWS: the commit-time truncate cost ~5 ms per transaction in Phase 4
@@ -219,18 +296,10 @@ BEGIN
 
     -- object nodes reaching a non-group source node without passing a group
     INSERT INTO pg_temp.rbac_nodes (object_type, object_id, action)
-    WITH RECURSIVE anc (node_type, node_id, node_rel) AS (
-        SELECT e.from_type, e.from_id, e.from_rel
-          FROM rbac._tuple_edges(p_object_type, p_object_id, p_relation,
-                                 p_subject_type, p_subject_id, p_subject_relation) AS e
-         WHERE e.from_type <> 'group'
-        UNION
-        SELECT r.prev_type, r.prev_id, r.prev_rel
-          FROM anc AS a
-         CROSS JOIN LATERAL rbac._reverse_edges(a.node_type, a.node_id, a.node_rel) AS r
-         WHERE r.prev_type <> 'group'
-    )
-    SELECT anc.node_type, anc.node_id, anc.node_rel FROM anc
+    SELECT DISTINCT o.object_type, o.object_id, o.action
+      FROM rbac._tuple_edges(p_object_type, p_object_id, p_relation,
+                             p_subject_type, p_subject_id, p_subject_relation) AS e
+     CROSS JOIN LATERAL rbac._object_ancestors(e.from_type, e.from_id, e.from_rel) AS o
     ON CONFLICT DO NOTHING;
 END;
 $$;

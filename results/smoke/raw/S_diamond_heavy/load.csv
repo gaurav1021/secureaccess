@@ -1,0 +1,6 @@
+scale,shape,step,seconds,rows,status,detail
+S,diamond_heavy,power_before,,,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 77, ""battery_percent"": 100, ""free_commit_gb"": 12.48, ""free_ram_gb"": 10.44}"
+S,diamond_heavy,copy_load,0.078,970,ok,entities=431 seed=1748869503
+S,diamond_heavy,build_rebac_closure,1.084,41306,ok,
+S,diamond_heavy,build_rbac,0.274,5546,ok,
+S,diamond_heavy,vacuum_analyze,0.115,,ok,

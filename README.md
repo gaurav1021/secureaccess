@@ -103,3 +103,31 @@ As with Strategy B:
 - The RBAC tables reflect only writes made through the `rbac` mutation functions; run `rbac.rebuild()` after other writes.
 - Writes need READ COMMITTED isolation and are serialized by one advisory lock.
 - Only the current state is held.
+
+## Running the benchmarks
+
+The harness runs only against `secureaccess_bench`, and every configuration **reloads** it. Each (scale, shape) configuration:
+
+1. generates a seeded graph and bulk-loads it with COPY
+2. builds Strategy B's closure and Strategy C's RBAC tables, then runs `VACUUM ANALYZE`
+3. runs the read, plan, write, mixed and consistency phases
+4. verifies that B and C still equal a full recomputation
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_benchmarks.py --profile full --scales S M --out results
+.\.venv\Scripts\python.exe scripts\run_benchmarks.py --help
+```
+
+- **Profiles:**
+  - `full` follows the methodology: 5,000 checks with 500 warm-up operations, 3 repetitions, 500 lookups and 500 expands, 100 write pairs per write type, mixed ratios 1000:1 to 1:1, and a 30 s statement timeout per operation.
+  - `smoke` runs the same phases with small counts, for testing the harness.
+- **Shapes:** `shallow_wide`, `deep_narrow`, `cyclic`, `diamond_heavy`.
+- **Scales:** S, M, L, XL, at about 10³, 10⁴, 10⁵ and 10⁶ tuples.
+- **Output, under `--out`:**
+  - `env.json`: machine, PostgreSQL settings, psycopg driver, git commit, profile, power state.
+  - `raw/<scale>_<shape>/`: `load.csv`, `storage.csv`, `expressiveness.csv` and `verify.csv`, plus the gzip-compressed per-operation files `workload_checks`, `reads`, `writes`, `mixed` and `consistency` (`.csv.gz`).
+  - `plans/<scale>_<shape>/`: `EXPLAIN (ANALYZE, BUFFERS)` output for representative operations, captured with session-level `auto_explain`.
+- **Environment for meaningful timings:**
+  - The harness refuses to start on battery power (`--allow-battery` overrides this and is recorded).
+  - Keep the machine awake and close other heavy applications.
+  - On hybrid CPUs (performance and efficiency cores) the Windows power mode affects latency. The active power plan and the CPU load are recorded before and after every configuration.

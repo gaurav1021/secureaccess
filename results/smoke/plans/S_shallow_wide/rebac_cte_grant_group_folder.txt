@@ -1,0 +1,74 @@
+-- rebac_cte grant_group_folder: status=ok 
+
+duration: 0.044 ms  plan:
+Query Text: SELECT 1 FROM ONLY "public"."entities" x WHERE "entity_type" OPERATOR(pg_catalog.=) $1 AND "entity_id" OPERATOR(pg_catalog.=) $2 FOR KEY SHARE OF x
+Query Parameters: $1 = 'folder', $2 = '191'
+LockRows  (cost=0.28..8.30 rows=1 width=10) (actual time=0.043..0.043 rows=1.00 loops=1)
+  Buffers: shared hit=5
+  ->  Index Scan using entities_id_uq on entities x  (cost=0.28..8.29 rows=1 width=10) (actual time=0.013..0.013 rows=1.00 loops=1)
+        Index Cond: (entity_id = '191'::bigint)
+        Filter: (entity_type = 'folder'::text)
+        Index Searches: 1
+        Buffers: shared hit=3
+
+duration: 0.014 ms  plan:
+Query Text: SELECT 1 FROM ONLY "public"."entities" x WHERE "entity_type" OPERATOR(pg_catalog.=) $1 AND "entity_id" OPERATOR(pg_catalog.=) $2 FOR KEY SHARE OF x
+Query Parameters: $1 = 'group', $2 = '155'
+LockRows  (cost=0.28..8.30 rows=1 width=10) (actual time=0.014..0.014 rows=1.00 loops=1)
+  Buffers: shared hit=5
+  ->  Index Scan using entities_id_uq on entities x  (cost=0.28..8.29 rows=1 width=10) (actual time=0.006..0.006 rows=1.00 loops=1)
+        Index Cond: (entity_id = '155'::bigint)
+        Filter: (entity_type = 'group'::text)
+        Index Searches: 1
+        Buffers: shared hit=3
+
+duration: 0.009 ms  plan:
+Query Text: SELECT 1 FROM ONLY "public"."namespace_relations" x WHERE "object_type" OPERATOR(pg_catalog.=) $1 AND "relation" OPERATOR(pg_catalog.=) $2 FOR KEY SHARE OF x
+Query Parameters: $1 = 'folder', $2 = 'viewer'
+LockRows  (cost=0.15..8.18 rows=1 width=10) (actual time=0.009..0.009 rows=1.00 loops=1)
+  Buffers: shared hit=3 dirtied=1
+  ->  Index Scan using namespace_relations_pk on namespace_relations x  (cost=0.15..8.17 rows=1 width=10) (actual time=0.005..0.005 rows=1.00 loops=1)
+        Index Cond: ((object_type = 'folder'::text) AND (relation = 'viewer'::text))
+        Index Searches: 1
+        Buffers: shared hit=2
+
+duration: 0.004 ms  plan:
+Query Text: SELECT 1 FROM ONLY "public"."namespace_relations" x WHERE "object_type" OPERATOR(pg_catalog.=) $1 AND "relation" OPERATOR(pg_catalog.=) $2 FOR KEY SHARE OF x
+Query Parameters: $1 = 'group', $2 = 'member'
+LockRows  (cost=0.15..8.18 rows=1 width=10) (actual time=0.004..0.004 rows=1.00 loops=1)
+  Buffers: shared hit=3
+  ->  Index Scan using namespace_relations_pk on namespace_relations x  (cost=0.15..8.17 rows=1 width=10) (actual time=0.002..0.003 rows=1.00 loops=1)
+        Index Cond: ((object_type = 'group'::text) AND (relation = 'member'::text))
+        Index Searches: 1
+        Buffers: shared hit=2
+
+duration: 1.179 ms  plan:
+Query Text: INSERT INTO public.relationship_tuples
+        (object_type, object_id, relation, subject_type, subject_id, subject_relation)
+    VALUES (p_object_type, p_object_id, p_relation, p_subject_type, p_subject_id, p_subject_relation)
+    ON CONFLICT (object_type, object_id, relation, subject_type, subject_id, subject_relation)
+        WHERE valid_to IS NULL
+    DO NOTHING
+Insert on relationship_tuples  (cost=0.00..0.01 rows=0 width=0) (actual time=0.382..0.382 rows=0.00 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: rt_active_uq
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=33 dirtied=1 written=1
+  ->  Result  (cost=0.00..0.01 rows=1 width=168) (actual time=0.037..0.037 rows=1.00 loops=1)
+        Buffers: shared hit=12
+
+duration: 1.413 ms  plan:
+Query Text: 
+    SELECT public.tuple_grant(p_object_type, p_object_id, p_relation,
+                              p_subject_type, p_subject_id, p_subject_relation), 0
+
+Query Parameters: $1 = 'folder', $2 = '191', $3 = 'viewer', $4 = 'group', $5 = '155', $6 = 'member'
+Result  (cost=0.00..0.26 rows=1 width=8) (actual time=1.411..1.411 rows=1.00 loops=1)
+  Buffers: shared hit=173 dirtied=4 written=1
+
+duration: 1.502 ms  plan:
+Query Text: SELECT * FROM rebac_cte.grant_tuple($1, $2, $3, $4, $5, $6)
+Query Parameters: $1 = 'folder', $2 = '191', $3 = 'viewer', $4 = 'group', $5 = '155', $6 = 'member'
+Function Scan on grant_tuple  (cost=0.25..10.25 rows=1000 width=8) (actual time=1.500..1.501 rows=1.00 loops=1)
+  Buffers: shared hit=179 dirtied=4 written=1

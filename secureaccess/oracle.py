@@ -221,6 +221,37 @@ class Oracle:
                     queue.append(edge.node)
         return frozenset(users)
 
+    def expand_with_depth(self, relation: str, object_type: str, object_id: int,
+                          at: datetime | None = None) -> dict[int, int]:
+        """Every user with `relation` on the object, mapped to their min_depth (one 0-1 BFS).
+
+        Equivalent to {u: min_depth(u, ...) for u in expand(...)}; used to sample
+        benchmark checks across path depths without one search per user.
+        """
+        self._require(object_type, relation)
+        start: Node = (object_type, object_id, relation)
+        dist: dict[Node, int] = {start: 0}
+        queue: deque[tuple[int, Node]] = deque([(0, start)])
+        users: dict[int, int] = {}
+        while queue:
+            d, node = queue.popleft()
+            if d > dist[node]:
+                continue  # stale entry
+            for edge in self._edges(node, at):
+                if edge.user_id is not None:
+                    if d + 1 < users.get(edge.user_id, d + 2):
+                        users[edge.user_id] = d + 1
+                    continue
+                assert edge.node is not None
+                nd = d + edge.cost
+                if nd < dist.get(edge.node, nd + 1):
+                    dist[edge.node] = nd
+                    if edge.cost == 0:
+                        queue.appendleft((nd, edge.node))
+                    else:
+                        queue.append((nd, edge.node))
+        return users
+
     def lookup(self, user_id: int, relation: str, object_type: str, at: datetime | None = None) -> frozenset[int]:
         """All object IDs of `object_type` on which the user has `relation` (brute force)."""
         self._require(object_type, relation)

@@ -1,0 +1,37 @@
+r"""Run the benchmark harness (CLAUDE.md 6) against secureaccess_bench.
+
+Usage (PowerShell, from the repository root):
+    .\.venv\Scripts\python.exe scripts\run_benchmarks.py --profile full --scales S M --out results
+    .\.venv\Scripts\python.exe scripts\run_benchmarks.py --profile smoke --scales S --out results\smoke --allow-battery
+
+Every configuration RELOADS secureaccess_bench (all data tables are emptied first).
+Refuses to start on battery power unless --allow-battery is given (the power state is
+recorded either way). See secureaccess/benchmark.py for phases and output layout.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from secureaccess.benchmark import PROFILES, STRATEGIES, run
+from secureaccess.generator import SCALES, SHAPES
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--profile", choices=sorted(PROFILES), default="full")
+    parser.add_argument("--scales", nargs="+", choices=list(SCALES), default=["S"])
+    parser.add_argument("--shapes", nargs="+", choices=list(SHAPES), default=list(SHAPES))
+    parser.add_argument("--strategies", nargs="+", choices=list(STRATEGIES), default=list(STRATEGIES))
+    parser.add_argument("--out", type=Path, default=Path("results"))
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--allow-battery", action="store_true")
+    args = parser.parse_args()
+    run(args.out, args.profile, args.scales, args.shapes, args.strategies, args.seed, args.allow_battery)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

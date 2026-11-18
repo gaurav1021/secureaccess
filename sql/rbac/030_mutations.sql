@@ -11,9 +11,12 @@
 -- for the group and for every enclosing group. Catalogue rows (roles,
 -- permissions, created on first use) are not counted; rbac.stats() reports them.
 --
--- MECHANISM: explicit procedures, as in Strategy B (see 010_graph.sql,
--- MAINTENANCE). The affected part of the mapping is recomputed from the
--- tuples and the stored assignments are made equal to it.
+-- MECHANISM: explicit procedures, as in Strategy B (see 010_graph.sql).
+-- Grants insert the new assignments incrementally (GRANT); revocations
+-- recompute the affected part of the mapping from the tuples and make the
+-- stored assignments equal to it (REVOKE). Phase 6 changed grants from
+-- recomputation to incremental insertion after the smoke benchmark showed
+-- recomputation costing RBAC grants several times Strategy B's.
 --
 -- CONCURRENCY: as in Strategy B, maintenance reads assignments and tuples
 -- written by other transactions, so RBAC writers take one transaction-scoped
@@ -51,7 +54,9 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
     v_tuples integer;
-    v_apply  record;
+    v_edge   record;
+    v_n      bigint;
+    v_ins    bigint := 0;
 BEGIN
     PERFORM rbac._begin_write();
     v_tuples := public.tuple_grant(p_object_type, p_object_id, p_relation,
@@ -60,13 +65,62 @@ BEGIN
         RETURN QUERY SELECT 0, 0, 0::bigint, 0::bigint;
         RETURN;
     END IF;
-    -- Affected sets in the NEW graph (reachability only grew).
-    PERFORM rbac._scratch_reset();
-    PERFORM rbac._collect_affected(p_object_type, p_object_id, p_relation,
-                                   p_subject_type, p_subject_id, p_subject_relation);
-    PERFORM rbac._fill_desired();
-    SELECT a.inserted, a.deleted INTO v_apply FROM rbac._apply_desired() AS a;
-    RETURN QUERY SELECT v_tuples, 0, v_apply.inserted, v_apply.deleted;
+    -- Incremental insertion per edge N -> M (010_graph.sql, GRANT); ancestors in the NEW graph,
+    -- users and roles of M from the stored assignments.
+    FOR v_edge IN
+        SELECT e.from_type, e.from_id, e.from_rel, e.to_type, e.to_id, e.to_rel
+          FROM rbac._tuple_edges(p_object_type, p_object_id, p_relation,
+                                 p_subject_type, p_subject_id, p_subject_relation) AS e
+    LOOP
+        -- user_roles: every group reaching N gains the users of M.
+        INSERT INTO rbac.roles (role_kind, source_id)
+        SELECT DISTINCT 'group', a.node_id
+          FROM rbac._ancestors(v_edge.from_type, v_edge.from_id, v_edge.from_rel) AS a
+         WHERE a.node_type = 'group'
+        ON CONFLICT DO NOTHING;
+        INSERT INTO rbac.user_roles (user_id, role_id)
+        SELECT DISTINCT u.user_id, r.role_id
+          FROM rbac._ancestors(v_edge.from_type, v_edge.from_id, v_edge.from_rel) AS a
+          JOIN rbac.roles AS r ON r.role_kind = 'group' AND r.source_id = a.node_id
+         CROSS JOIN rbac._users_of(v_edge.to_type, v_edge.to_id, v_edge.to_rel) AS u
+         WHERE a.node_type = 'group'
+        ON CONFLICT DO NOTHING;
+        GET DIAGNOSTICS v_n = ROW_COUNT;
+        v_ins := v_ins + v_n;
+
+        -- role_permissions: every object node reaching N without a group gains the roles of M.
+        IF v_edge.from_type <> 'group'
+           AND EXISTS (SELECT 1 FROM rbac._roles_of(v_edge.to_type, v_edge.to_id, v_edge.to_rel)) THEN
+            WITH new_roles AS (
+                INSERT INTO rbac.roles (role_kind, source_id)
+                SELECT t.role_kind, t.source_id
+                  FROM rbac._roles_of(v_edge.to_type, v_edge.to_id, v_edge.to_rel) AS t
+                ON CONFLICT DO NOTHING
+                RETURNING role_id, role_kind, source_id
+            )
+            INSERT INTO rbac.user_roles (user_id, role_id)      -- a new singleton role: its user
+            SELECT r.source_id, r.role_id FROM new_roles AS r WHERE r.role_kind = 'user'
+            ON CONFLICT DO NOTHING;
+            GET DIAGNOSTICS v_n = ROW_COUNT;
+            v_ins := v_ins + v_n;
+
+            INSERT INTO rbac.permissions (action, object_type, object_id)
+            SELECT o.action, o.object_type, o.object_id
+              FROM rbac._object_ancestors(v_edge.from_type, v_edge.from_id, v_edge.from_rel) AS o
+            ON CONFLICT DO NOTHING;
+            INSERT INTO rbac.role_permissions (role_id, permission_id)
+            SELECT DISTINCT r.role_id, p.permission_id
+              FROM rbac._object_ancestors(v_edge.from_type, v_edge.from_id, v_edge.from_rel) AS o
+              JOIN rbac.permissions AS p
+                ON p.object_type = o.object_type AND p.object_id = o.object_id AND p.action = o.action
+             CROSS JOIN rbac._roles_of(v_edge.to_type, v_edge.to_id, v_edge.to_rel) AS t
+              JOIN rbac.roles AS r ON r.role_kind = t.role_kind AND r.source_id = t.source_id
+            ON CONFLICT DO NOTHING;
+            GET DIAGNOSTICS v_n = ROW_COUNT;
+            v_ins := v_ins + v_n;
+        END IF;
+    END LOOP;
+    RETURN QUERY SELECT v_tuples, 0, v_ins, 0::bigint;
 END;
 $$;
 
