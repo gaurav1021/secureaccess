@@ -1,25 +1,25 @@
 -- rbac check_deny: status=ok 
 
-duration: 0.013 ms  plan:
+duration: 0.012 ms  plan:
 Query Text: NOT EXISTS (SELECT 1
                      FROM public.namespace_relations AS nr
                     WHERE nr.object_type = p_object_type
                       AND nr.relation = p_relation)
-Result  (cost=8.17..8.18 rows=1 width=1) (actual time=0.012..0.012 rows=1.00 loops=1)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.011..0.011 rows=1.00 loops=1)
   Buffers: shared hit=2
   InitPlan 1
-    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..8.17 rows=1 width=0) (actual time=0.011..0.011 rows=1.00 loops=1)
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.010..0.010 rows=1.00 loops=1)
           Index Cond: ((object_type = 'document'::text) AND (relation = 'owner'::text))
           Heap Fetches: 1
           Index Searches: 1
           Buffers: shared hit=2
 
-duration: 0.162 ms  plan:
+duration: 0.125 ms  plan:
 Query Text: SELECT rbac._require_relation(p_object_type, p_permission)
-Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.161..0.162 rows=1.00 loops=1)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.124..0.124 rows=1.00 loops=1)
   Buffers: shared hit=2
 
-duration: 0.013 ms  plan:
+duration: 0.014 ms  plan:
 Query Text: EXISTS (SELECT 1
                      FROM rbac.permissions AS p
                      JOIN rbac.role_permissions AS rp ON rp.permission_id = p.permission_id
@@ -28,18 +28,18 @@ Query Text: EXISTS (SELECT 1
                       AND p.object_id = p_object_id
                       AND p.action = p_permission
                       AND ur.user_id = p_user_id)
-Result  (cost=8.84..8.85 rows=1 width=1) (actual time=0.012..0.013 rows=1.00 loops=1)
+Result  (cost=5.02..5.03 rows=1 width=1) (actual time=0.012..0.013 rows=1.00 loops=1)
   Buffers: shared hit=2
   InitPlan 1
-    ->  Nested Loop  (cost=0.83..16.85 rows=2 width=0) (actual time=0.012..0.012 rows=0.00 loops=1)
+    ->  Nested Loop  (cost=0.83..9.22 rows=2 width=0) (actual time=0.012..0.012 rows=0.00 loops=1)
           Buffers: shared hit=2
-          ->  Nested Loop  (cost=0.55..12.94 rows=13 width=8) (actual time=0.012..0.012 rows=0.00 loops=1)
+          ->  Nested Loop  (cost=0.55..5.33 rows=13 width=8) (actual time=0.012..0.012 rows=0.00 loops=1)
                 Buffers: shared hit=2
-                ->  Index Scan using permissions_object_uq on permissions p  (cost=0.27..8.29 rows=1 width=8) (actual time=0.012..0.012 rows=0.00 loops=1)
+                ->  Index Scan using permissions_object_uq on permissions p  (cost=0.27..2.50 rows=1 width=8) (actual time=0.011..0.012 rows=0.00 loops=1)
                       Index Cond: ((object_type = 'document'::text) AND (object_id = '363'::bigint) AND (action = 'owner'::text))
                       Index Searches: 1
                       Buffers: shared hit=2
-                ->  Index Only Scan using role_permissions_permission_ix on role_permissions rp  (cost=0.28..4.51 rows=13 width=16) (never executed)
+                ->  Index Only Scan using role_permissions_permission_ix on role_permissions rp  (cost=0.28..2.71 rows=13 width=16) (never executed)
                       Index Cond: (permission_id = p.permission_id)
                       Heap Fetches: 0
                       Index Searches: 0
@@ -48,8 +48,8 @@ Result  (cost=8.84..8.85 rows=1 width=1) (actual time=0.012..0.013 rows=1.00 loo
                 Heap Fetches: 0
                 Index Searches: 0
 
-duration: 0.591 ms  plan:
+duration: 0.458 ms  plan:
 Query Text: SELECT rbac.check($1, $2, $3, $4)
 Query Parameters: $1 = '116', $2 = 'owner', $3 = 'document', $4 = '363'
-Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.589..0.589 rows=1.00 loops=1)
-  Buffers: shared hit=26
+Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.456..0.457 rows=1.00 loops=1)
+  Buffers: shared hit=28

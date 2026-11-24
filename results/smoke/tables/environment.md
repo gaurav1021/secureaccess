@@ -8,17 +8,19 @@
 | os | Microsoft Windows 11 Education 10.0.26300 |
 | postgresql | PostgreSQL 18.6 on x86_64-windows |
 | driver | psycopg 3.3.7 (python), libpq 180006 |
-| git | 09fe91f217f041ca0ed63c056bd699a98d6ee117 (dirty) |
+| git | 4e09be77622a91173bcb6afa6b6b64d92492f8a5 (dirty) |
 | profile | full |
-| power at start | {"on_ac": true, "power_scheme": "Balanced", "cpu_load_percent": 17, "battery_percent": 94, "free_commit_gb": 11.83, "free_ram_gb": 9.96} |
-| power at end | {"on_ac": true, "power_scheme": "Balanced", "cpu_load_percent": 79, "battery_percent": 100, "free_commit_gb": 12.46, "free_ram_gb": 10.43} |
-| effective_cache_size | 524288 8kB |
-| hash_mem_multiplier | 2 |
-| jit | on |
-| maintenance_work_mem | 65536 kB |
-| max_parallel_workers_per_gather | 2 |
-| max_wal_size | 1024 MB |
-| random_page_cost | 4 |
-| shared_buffers | 16384 8kB |
-| synchronous_commit | on |
-| work_mem | 4096 kB |
+| power at start | {"on_ac": true, "power_scheme": "Balanced", "cpu_load_percent": 13, "battery_percent": 50, "free_commit_gb": 52.28, "free_ram_gb": 12.92} |
+| power at end | {"on_ac": true, "power_scheme": "Balanced", "cpu_load_percent": 8, "battery_percent": 69, "free_commit_gb": 52.75, "free_ram_gb": 13.93} |
+| effective_cache_size | 2936064 8kB (configuration file) |
+| hash_mem_multiplier | 2 (default) |
+| jit | on (default) |
+| maintenance_work_mem | 65536 kB (default) |
+| max_parallel_workers_per_gather | 2 (default) |
+| max_wal_size | 1024 MB (configuration file) |
+| random_page_cost | 1.1 (configuration file) |
+| session_preload_libraries |  (default) |
+| shared_buffers | 1048576 8kB (configuration file) |
+| shared_preload_libraries |  (default) |
+| synchronous_commit | on (default) |
+| work_mem | 65536 kB (configuration file) |

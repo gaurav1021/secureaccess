@@ -1,42 +1,42 @@
 -- rebac_closure check_deny: status=ok 
 
-duration: 0.019 ms  plan:
+duration: 0.012 ms  plan:
 Query Text: NOT EXISTS (SELECT 1
                      FROM public.namespace_relations AS nr
                     WHERE nr.object_type = p_object_type
                       AND nr.relation = p_relation)
-Result  (cost=8.17..8.18 rows=1 width=1) (actual time=0.018..0.018 rows=1.00 loops=1)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.011..0.011 rows=1.00 loops=1)
   Buffers: shared hit=2
   InitPlan 1
-    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..8.17 rows=1 width=0) (actual time=0.017..0.017 rows=1.00 loops=1)
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.010..0.011 rows=1.00 loops=1)
           Index Cond: ((object_type = 'document'::text) AND (relation = 'owner'::text))
           Heap Fetches: 1
           Index Searches: 1
           Buffers: shared hit=2
 
-duration: 0.200 ms  plan:
+duration: 0.125 ms  plan:
 Query Text: SELECT rebac_closure._require_relation(p_object_type, p_permission)
-Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.199..0.199 rows=1.00 loops=1)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.125..0.125 rows=1.00 loops=1)
   Buffers: shared hit=2
 
-duration: 0.019 ms  plan:
+duration: 0.015 ms  plan:
 Query Text: EXISTS (SELECT 1
                      FROM rebac_closure.closure AS c
                     WHERE c.user_id = p_user_id
                       AND c.permission = p_permission
                       AND c.object_type = p_object_type
                       AND c.object_id = p_object_id)
-Result  (cost=4.44..4.45 rows=1 width=1) (actual time=0.019..0.019 rows=1.00 loops=1)
+Result  (cost=1.54..1.55 rows=1 width=1) (actual time=0.014..0.014 rows=1.00 loops=1)
   Buffers: shared hit=3
   InitPlan 1
-    ->  Index Only Scan using closure_object_ix on closure c  (cost=0.41..4.44 rows=1 width=0) (actual time=0.018..0.018 rows=0.00 loops=1)
+    ->  Index Only Scan using closure_object_ix on closure c  (cost=0.41..1.54 rows=1 width=0) (actual time=0.014..0.014 rows=0.00 loops=1)
           Index Cond: ((object_type = 'document'::text) AND (object_id = '363'::bigint) AND (permission = 'owner'::text) AND (user_id = '116'::bigint))
           Heap Fetches: 0
           Index Searches: 1
           Buffers: shared hit=3
 
-duration: 0.398 ms  plan:
+duration: 0.255 ms  plan:
 Query Text: SELECT rebac_closure.check($1, $2, $3, $4)
 Query Parameters: $1 = '116', $2 = 'owner', $3 = 'document', $4 = '363'
-Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.397..0.397 rows=1.00 loops=1)
+Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.254..0.254 rows=1.00 loops=1)
   Buffers: shared hit=5

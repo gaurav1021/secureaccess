@@ -58,8 +58,14 @@ The user approved Phase 6 and the following items.
 ### Test results
 - `pytest`: **414 passed**.
 
+### S smoke re-run with the tuned server (`results/smoke/`, replacing the untuned run)
+- **Setup:** the user restarted PostgreSQL. `env.json` records `shared_buffers` 8 GB, `work_mem` 64 MB, `effective_cache_size` 22,938 MB and `random_page_cost` 1.1, all sourced from `postgresql.auto.conf`, with no pending restart. The machine was on mains power.
+- **Run:** the `full` profile, all four shapes, all three strategies: 20 minutes (14:52–15:12), against 48 minutes untuned.
+- **Statuses:** every operation's status is `ok`. Per configuration that is 54,000 reads, 12,600 writes and 24,030 mixed operations, plus 40,282–45,607 consistency events.
+- **Correctness:** all 180,000 checks agreed with the oracle, and `diff()` was empty for B and C in every configuration. No cap was hit.
+- **Analysis:** `analysis.py` regenerated `results/smoke/tables/` and `results/smoke/figures/`. For example, median check latency is 1.25–3.43 ms for A, 0.083–0.093 ms for B and 0.087–0.106 ms for C (`results/smoke/tables/checks.md`).
+
 ### Pending
-- Restart PostgreSQL (user), then re-run the S smoke benchmark with the tuned settings.
 - Measure costs at M and L, and send the Phase 7 proposal: per-scale check counts, caps and estimated runtime.
 
 ## 2026-11-17 — Phase 6: generator and benchmark harness

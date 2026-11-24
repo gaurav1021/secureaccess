@@ -1,25 +1,25 @@
 -- rbac check_deny: status=ok 
 
-duration: 0.021 ms  plan:
+duration: 0.013 ms  plan:
 Query Text: NOT EXISTS (SELECT 1
                      FROM public.namespace_relations AS nr
                     WHERE nr.object_type = p_object_type
                       AND nr.relation = p_relation)
-Result  (cost=8.17..8.18 rows=1 width=1) (actual time=0.019..0.020 rows=1.00 loops=1)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.012..0.013 rows=1.00 loops=1)
   Buffers: shared hit=2
   InitPlan 1
-    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..8.17 rows=1 width=0) (actual time=0.019..0.019 rows=1.00 loops=1)
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.012..0.012 rows=1.00 loops=1)
           Index Cond: ((object_type = 'document'::text) AND (relation = 'editor'::text))
           Heap Fetches: 1
           Index Searches: 1
           Buffers: shared hit=2
 
-duration: 0.220 ms  plan:
+duration: 0.125 ms  plan:
 Query Text: SELECT rbac._require_relation(p_object_type, p_permission)
-Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.219..0.219 rows=1.00 loops=1)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.124..0.124 rows=1.00 loops=1)
   Buffers: shared hit=2
 
-duration: 0.016 ms  plan:
+duration: 0.011 ms  plan:
 Query Text: EXISTS (SELECT 1
                      FROM rbac.permissions AS p
                      JOIN rbac.role_permissions AS rp ON rp.permission_id = p.permission_id
@@ -28,28 +28,28 @@ Query Text: EXISTS (SELECT 1
                       AND p.object_id = p_object_id
                       AND p.action = p_permission
                       AND ur.user_id = p_user_id)
-Result  (cost=14.60..14.61 rows=1 width=1) (actual time=0.014..0.014 rows=1.00 loops=1)
+Result  (cost=5.87..5.88 rows=1 width=1) (actual time=0.009..0.010 rows=1.00 loops=1)
   Buffers: shared hit=2
   InitPlan 1
-    ->  Nested Loop  (cost=0.83..14.60 rows=1 width=0) (actual time=0.013..0.014 rows=0.00 loops=1)
+    ->  Nested Loop  (cost=0.83..5.87 rows=1 width=0) (actual time=0.009..0.009 rows=0.00 loops=1)
           Buffers: shared hit=2
-          ->  Nested Loop  (cost=0.55..12.74 rows=6 width=8) (actual time=0.013..0.013 rows=0.00 loops=1)
+          ->  Nested Loop  (cost=0.55..4.04 rows=6 width=8) (actual time=0.009..0.009 rows=0.00 loops=1)
                 Buffers: shared hit=2
-                ->  Index Scan using permissions_object_uq on permissions p  (cost=0.27..8.29 rows=1 width=8) (actual time=0.013..0.013 rows=0.00 loops=1)
+                ->  Index Scan using permissions_object_uq on permissions p  (cost=0.27..2.50 rows=1 width=8) (actual time=0.009..0.009 rows=0.00 loops=1)
                       Index Cond: ((object_type = 'document'::text) AND (object_id = '278'::bigint) AND (action = 'editor'::text))
                       Index Searches: 1
                       Buffers: shared hit=2
-                ->  Index Only Scan using role_permissions_permission_ix on role_permissions rp  (cost=0.28..4.38 rows=6 width=16) (never executed)
+                ->  Index Only Scan using role_permissions_permission_ix on role_permissions rp  (cost=0.28..1.49 rows=6 width=16) (never executed)
                       Index Cond: (permission_id = p.permission_id)
                       Heap Fetches: 0
                       Index Searches: 0
-          ->  Index Only Scan using user_roles_pk on user_roles ur  (cost=0.28..0.31 rows=1 width=8) (never executed)
+          ->  Index Only Scan using user_roles_pk on user_roles ur  (cost=0.28..0.30 rows=1 width=8) (never executed)
                 Index Cond: ((user_id = '59'::bigint) AND (role_id = rp.role_id))
                 Heap Fetches: 0
                 Index Searches: 0
 
-duration: 0.690 ms  plan:
+duration: 0.434 ms  plan:
 Query Text: SELECT rbac.check($1, $2, $3, $4)
 Query Parameters: $1 = '59', $2 = 'editor', $3 = 'document', $4 = '278'
-Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.688..0.689 rows=1.00 loops=1)
-  Buffers: shared hit=28
+Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.433..0.433 rows=1.00 loops=1)
+  Buffers: shared hit=30

@@ -1,39 +1,39 @@
 -- rebac_closure expand: status=ok 
 
-duration: 0.013 ms  plan:
+duration: 0.008 ms  plan:
 Query Text: NOT EXISTS (SELECT 1
                      FROM public.namespace_relations AS nr
                     WHERE nr.object_type = p_object_type
                       AND nr.relation = p_relation)
-Result  (cost=8.17..8.18 rows=1 width=1) (actual time=0.012..0.012 rows=1.00 loops=1)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.007..0.007 rows=1.00 loops=1)
   Buffers: shared hit=2
   InitPlan 1
-    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..8.17 rows=1 width=0) (actual time=0.011..0.011 rows=1.00 loops=1)
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.006..0.006 rows=1.00 loops=1)
           Index Cond: ((object_type = 'document'::text) AND (relation = 'viewer'::text))
           Heap Fetches: 1
           Index Searches: 1
           Buffers: shared hit=2
 
-duration: 0.221 ms  plan:
+duration: 0.146 ms  plan:
 Query Text: SELECT rebac_closure._require_relation(p_object_type, p_permission)
-Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.220..0.221 rows=1.00 loops=1)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.146..0.146 rows=1.00 loops=1)
   Buffers: shared hit=2
 
-duration: 0.052 ms  plan:
+duration: 0.416 ms  plan:
 Query Text: SELECT c.user_id
           FROM rebac_closure.closure AS c
          WHERE c.object_type = p_object_type
            AND c.object_id = p_object_id
            AND c.permission = p_permission
-Index Only Scan using closure_object_ix on closure c  (cost=0.41..11.00 rows=115 width=8) (actual time=0.023..0.042 rows=150.00 loops=1)
+Index Only Scan using closure_object_ix on closure c  (cost=0.41..5.20 rows=115 width=8) (actual time=0.025..0.409 rows=150.00 loops=1)
   Index Cond: ((object_type = 'document'::text) AND (object_id = '283'::bigint) AND (permission = 'viewer'::text))
-  Heap Fetches: 0
+  Heap Fetches: 134
   Index Searches: 1
-  Buffers: shared hit=5
+  Buffers: shared hit=126
 
-duration: 0.526 ms  plan:
+duration: 0.752 ms  plan:
 Query Text: SELECT rebac_closure.expand($1, $2, $3)
 Query Parameters: $1 = 'viewer', $2 = 'document', $3 = '283'
-ProjectSet  (cost=0.00..5.27 rows=1000 width=8) (actual time=0.506..0.514 rows=150.00 loops=1)
-  Buffers: shared hit=7
+ProjectSet  (cost=0.00..5.27 rows=1000 width=8) (actual time=0.736..0.742 rows=150.00 loops=1)
+  Buffers: shared hit=128
   ->  Result  (cost=0.00..0.01 rows=1 width=0) (actual time=0.000..0.000 rows=1.00 loops=1)

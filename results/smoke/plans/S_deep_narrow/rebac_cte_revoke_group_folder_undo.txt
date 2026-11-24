@@ -1,6 +1,6 @@
 -- rebac_cte revoke_group_folder_undo: status=ok 
 
-duration: 0.028 ms  plan:
+duration: 0.017 ms  plan:
 Query Text: SELECT t.tuple_id, t.valid_from
                                           FROM public.relationship_tuples AS t
      WHERE t.object_type = p_object_type
@@ -11,34 +11,34 @@ Query Text: SELECT t.tuple_id, t.valid_from
        AND t.subject_relation IS NOT DISTINCT FROM p_subject_relation
        AND t.valid_to IS NULL
        FOR UPDATE
-LockRows  (cost=0.28..8.31 rows=1 width=22) (actual time=0.027..0.027 rows=1.00 loops=1)
+LockRows  (cost=0.28..2.52 rows=1 width=22) (actual time=0.016..0.016 rows=1.00 loops=1)
   Buffers: shared hit=4
-  ->  Index Scan using rt_active_uq on relationship_tuples t  (cost=0.28..8.30 rows=1 width=22) (actual time=0.014..0.014 rows=1.00 loops=1)
+  ->  Index Scan using rt_active_uq on relationship_tuples t  (cost=0.28..2.51 rows=1 width=22) (actual time=0.008..0.008 rows=1.00 loops=1)
         Index Cond: ((object_type = 'folder'::text) AND (object_id = '172'::bigint) AND (relation = 'viewer'::text) AND (subject_type = 'group'::text) AND (subject_id = '154'::bigint))
         Filter: ((valid_to IS NULL) AND (NOT (subject_relation IS DISTINCT FROM 'member'::text)))
         Index Searches: 1
         Buffers: shared hit=3
 
-duration: 0.125 ms  plan:
+duration: 0.038 ms  plan:
 Query Text: UPDATE public.relationship_tuples SET valid_to = now() WHERE tuple_id = v_tuple_id
-Update on relationship_tuples  (cost=0.28..8.29 rows=0 width=0) (actual time=0.124..0.124 rows=0.00 loops=1)
+Update on relationship_tuples  (cost=0.29..2.50 rows=0 width=0) (actual time=0.038..0.038 rows=0.00 loops=1)
   Buffers: shared hit=11
-  ->  Index Scan using relationship_tuples_pk on relationship_tuples  (cost=0.28..8.29 rows=1 width=14) (actual time=0.040..0.041 rows=1.00 loops=1)
-        Index Cond: (tuple_id = '960'::bigint)
+  ->  Index Scan using relationship_tuples_pk on relationship_tuples  (cost=0.29..2.50 rows=1 width=14) (actual time=0.003..0.003 rows=1.00 loops=1)
+        Index Cond: (tuple_id = '10230'::bigint)
         Index Searches: 1
         Buffers: shared hit=3
 
-duration: 0.927 ms  plan:
+duration: 0.537 ms  plan:
 Query Text: 
     SELECT 0, public.tuple_revoke(p_object_type, p_object_id, p_relation,
                                   p_subject_type, p_subject_id, p_subject_relation)
 
 Query Parameters: $1 = 'folder', $2 = '172', $3 = 'viewer', $4 = 'group', $5 = '154', $6 = 'member'
-Result  (cost=0.00..0.26 rows=1 width=8) (actual time=0.925..0.925 rows=1.00 loops=1)
+Result  (cost=0.00..0.26 rows=1 width=8) (actual time=0.535..0.536 rows=1.00 loops=1)
   Buffers: shared hit=43
 
-duration: 1.022 ms  plan:
+duration: 0.605 ms  plan:
 Query Text: SELECT * FROM rebac_cte.revoke_tuple($1, $2, $3, $4, $5, $6)
 Query Parameters: $1 = 'folder', $2 = '172', $3 = 'viewer', $4 = 'group', $5 = '154', $6 = 'member'
-Function Scan on revoke_tuple  (cost=0.25..10.25 rows=1000 width=8) (actual time=1.019..1.020 rows=1.00 loops=1)
+Function Scan on revoke_tuple  (cost=0.25..10.25 rows=1000 width=8) (actual time=0.603..0.604 rows=1.00 loops=1)
   Buffers: shared hit=49

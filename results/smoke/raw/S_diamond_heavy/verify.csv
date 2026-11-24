@@ -1,4 +1,4 @@
 scale,shape,check,status,detail
 S,diamond_heavy,rebac_closure_diff_empty,ok,
 S,diamond_heavy,rbac_diff_empty,ok,
-S,diamond_heavy,power_after,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 82, ""battery_percent"": 100, ""free_commit_gb"": 12.46, ""free_ram_gb"": 10.42}"
+S,diamond_heavy,power_after,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 5, ""battery_percent"": 69, ""free_commit_gb"": 52.71, ""free_ram_gb"": 13.9}"
