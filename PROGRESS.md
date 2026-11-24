@@ -1,5 +1,67 @@
 # SecureAccess — Progress Log
 
+## 2026-11-24 — Before Phase 7: tuning, scoped RBAC revoke, analysis, caps and resume
+
+The user approved Phase 6 and the following items.
+
+### PostgreSQL tuning (user-approved; applied with `ALTER SYSTEM`)
+- **Settings** (32 GB RAM): `shared_buffers = 8GB` (25 %), `effective_cache_size = 22938MB` (70 %), `work_mem = 64MB`, `random_page_cost = 1.1`.
+- **Applied:** the last three took effect on reload.
+- **`shared_buffers` needs a server restart, which needs administrator rights:** `Restart-Service -Name postgresql-x64-18` in an elevated PowerShell. It was handed to the user.
+- **Harness guards:**
+  - `env.json` now records every setting with its value, source, source file and pending-restart flag, plus any configuration-file entry the server has not applied.
+  - The harness refuses to start while such an entry exists. `pg_settings.pending_restart` alone showed false for the pending `shared_buffers`, so the check also reads `pg_file_settings`.
+
+### RBAC revoke scoped like the closure's (user request)
+- **Finding:** the RBAC revoke did recompute more than Strategy B's. It rebuilt the *whole* flattened membership of every group reaching the removed edge, and every role of every affected permission. Strategy B examines only candidate pairs.
+- **New revoke:** the candidates are (groups reaching N) × users(M) and (object nodes reaching N with no group in between) × roles(M), read from the stored assignments before the revoke. After the revoke, only those candidates are re-checked:
+  - memberships: a walk over the group's userset nodes, plus an index probe for the candidate users' direct tuples
+  - permissions: the object-node walk
+  - candidates that no longer hold are deleted
+- **Tests:**
+  - All 37 RBAC tests pass, and the property test passes at 150 examples.
+  - New test: `test_removing_one_of_two_membership_paths_keeps_flattened_role`.
+  - Planted bug H (the re-check ignores nested groups) was caught only by a hand-written test at first, not by the property test at 25 examples. The new test also catches it: 2 failures + 2 errors.
+  - Planted bug I (no candidate roles collected): 3 failures + 2 errors, including the property test.
+
+### auto_explain off during timed passes
+- Every timed connection, including the reads phase's own connections, asserts that `auto_explain` is not active.
+- The plans phase, the only one that loads it in its own session, now runs after every timed phase of a configuration.
+
+### `secureaccess/analysis.py` (pandas check)
+- **Run:** `python -m secureaccess.analysis <dir>` writes Markdown tables and PNG figures from the raw CSVs only.
+- **Coverage:**
+  - checks with p50/p95/p99 and the spread across repetitions, broken down by allow/deny and by path depth
+  - lookups and expands
+  - writes, with rows touched
+  - storage, split into heap and indexes
+  - expressiveness
+  - mixed workloads and the crossover ranking
+  - consistency, load steps, environment and infeasible runs
+- **Check:** it ran on `results/smoke/` (12 tables, 4 figures). pandas, NumPy and matplotlib all import and run under the current Smart App Control policy.
+
+### CLAUDE.md
+- New Section 11, "Approved decisions from review": the environment decisions (driver, tuning) and the Phase 6 decisions.
+
+### Phase 7 run control (`secureaccess/runcontrol.py`)
+- **`Guard`:** a per-configuration time cap and disk cap. A watchdog polls elapsed time and `pg_database_size` every 5 s and cancels the harness's backends when a cap is exceeded.
+  - A build over its time cap or over the disk cap marks that strategy infeasible. Its tables are emptied and the other strategies continue.
+  - Any later cap ends the configuration as infeasible. Partial data is kept, and the reason is written to `infeasible.csv`.
+- **`TimeoutBudget`:** after 20 statement timeouts of one (phase, strategy, operation), the remaining operations of that kind are recorded as `skipped_after_timeouts`.
+- **Resume:** `progress.json` records finished configurations, written atomically. `--resume` skips them, and a configuration that did not finish restarts from scratch. Without `--resume`, the harness refuses an output directory that already holds progress.
+- **Per-scale overrides** of the operation counts (`Profile.scale_overrides`).
+- **Verified on the benchmark database** (scratch output):
+  - a 15 s time cap stopped S_cyclic in the mixed phase and recorded it
+  - a disk cap 40 MB above the loaded size cancelled B's closure build at M_cyclic (89 MB), recorded B as infeasible and freed its space, while A and C ran every phase
+- **Unit tests:** `test_runcontrol.py` (5 new).
+
+### Test results
+- `pytest`: **414 passed**.
+
+### Pending
+- Restart PostgreSQL (user), then re-run the S smoke benchmark with the tuned settings.
+- Measure costs at M and L, and send the Phase 7 proposal: per-scale check counts, caps and estimated runtime.
+
 ## 2026-11-17 — Phase 6: generator and benchmark harness
 
 ### Built

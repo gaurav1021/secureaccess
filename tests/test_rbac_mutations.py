@@ -82,6 +82,21 @@ def test_nested_groups_are_flattened(env: tuple[psycopg.Connection, RbacAdapter,
     assert group_members(conn, g11) == {u1} and group_members(conn, g10) == set()
 
 
+def test_removing_one_of_two_membership_paths_keeps_flattened_role(
+        env: tuple[psycopg.Connection, RbacAdapter, IdMap]) -> None:
+    """u1 is in G10 directly AND through nested G11. Removing the direct membership must keep
+    (u1, role(G10)): the scoped re-check has to walk G10's nested userset to find it."""
+    conn, rb, ids = env
+    g10, g11, u1, f = ids[("group", 10)], ids[("group", 11)], ids[("user", 1)], ids[("folder", 30)]
+    assert rb.grant("folder", f, "viewer", "group", g10, "member") == MutationResult(1, 0, 1, 0)
+    assert rb.add_member(g10, "group", g11, "member") == MutationResult(1, 0, 0, 0)
+    assert rb.add_member(g11, "user", u1) == MutationResult(1, 0, 2, 0)          # roles G11 and G10
+    assert rb.add_member(g10, "user", u1) == MutationResult(1, 0, 0, 0)          # already in G10's role
+    assert rb.remove_member(g10, "user", u1) == MutationResult(0, 1, 0, 0)       # still in G10 via G11
+    assert group_members(conn, g10) == {u1}
+    assert rb.check(u1, "viewer", "folder", f) is True
+
+
 def test_cyclic_groups_are_not_kept_alive(env: tuple[psycopg.Connection, RbacAdapter, IdMap]) -> None:
     """G10 and G11 contain each other. Breaking one direction must remove the flattened
     assignments that only the cycle supported."""

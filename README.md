@@ -127,7 +127,15 @@ The harness runs only against `secureaccess_bench`, and every configuration **re
   - `env.json`: machine, PostgreSQL settings, psycopg driver, git commit, profile, power state.
   - `raw/<scale>_<shape>/`: `load.csv`, `storage.csv`, `expressiveness.csv` and `verify.csv`, plus the gzip-compressed per-operation files `workload_checks`, `reads`, `writes`, `mixed` and `consistency` (`.csv.gz`).
   - `plans/<scale>_<shape>/`: `EXPLAIN (ANALYZE, BUFFERS)` output for representative operations, captured with session-level `auto_explain`.
+- **Caps and resume:**
+  - A profile can set, per configuration, a time cap, a build time cap and a disk cap, plus per-scale overrides of the operation counts.
+  - Work that exceeds a cap is recorded in `raw/<scale>_<shape>/infeasible.csv`:
+    - A build over its cap marks only that strategy as infeasible, and the other strategies continue.
+    - Any later cap ends the configuration.
+  - After 20 statement timeouts of one (phase, strategy, operation), that strategy's remaining operations of that kind are recorded as `skipped_after_timeouts`.
+  - `progress.json` lists finished configurations. After a crash, re-run the same command with `--resume`; a configuration that did not finish is re-run from scratch.
+- **Analysis:** `.\.venv\Scripts\python.exe -m secureaccess.analysis <output-dir>` writes Markdown tables to `<output-dir>\tables\` and PNG figures to `<output-dir>\figures\`, from the raw CSVs only.
 - **Environment for meaningful timings:**
-  - The harness refuses to start on battery power (`--allow-battery` overrides this and is recorded).
+  - The harness refuses to start on battery power (`--allow-battery` overrides this and is recorded), and while a PostgreSQL setting waits for a restart.
   - Keep the machine awake and close other heavy applications.
   - On hybrid CPUs (performance and efficiency cores) the Windows power mode affects latency. The active power plan and the CPU load are recorded before and after every configuration.

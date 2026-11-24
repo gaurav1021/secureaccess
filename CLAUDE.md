@@ -177,3 +177,57 @@ At each gate: run the checks, append a dated entry to `PROGRESS.md` (what was bu
 - `report/report.md` covers: introduction, background (RBAC, Zanzibar, OpenFGA/SpiceDB), design, the three strategies, methodology, results, discussion of the crossover point, limitations, and conclusion.
 - The report separates **hypotheses** from **measured findings**, cites the result file for every number, and makes no performance claims about OpenFGA or SpiceDB (they are discussed architecturally only, since they are not measured).
 - Limitations stated: single node, synthetic data, union-only rewrites, no zookie-style distributed consistency, no caching layer, closure table current-state only.
+## 11. Approved decisions from review
+
+Settled after review. Do not change without asking. PROGRESS.md has the background for each.
+
+### 11.1 Benchmark environment (user decisions, 2026-11-17 and 2026-11-24)
+
+- **psycopg driver.** Use the pure-Python implementation (`PSYCOPG_IMPL=python`) with PostgreSQL's own `libpq.dll`, selected in `secureaccess/driver.py`. Windows Smart App Control blocks `psycopg[binary]`'s compiled module. Results record the driver; the report states that latencies include its overhead.
+- **Server tuning (`ALTER SYSTEM`).** Based on 32 GB of RAM:
+  - `shared_buffers = 8GB` (25 %)
+  - `effective_cache_size = 22938MB` (70 %)
+  - `work_mem = 64MB`
+  - `random_page_cost = 1.1`
+
+  `env.json` records every setting with its source. The harness refuses to start while a setting waits for a restart.
+
+### 11.2 Phase 6: generator, workloads, harness
+
+1. **Generator** (`generator.py`):
+   - **Composition**, as fractions of the target tuple count T: users 0.15·T, each in 2 groups; groups = users / 10; folder parents ~0.05·T; document parents ~0.35·T; folder grants to groups ~0.05·T; folder grants to users ~0.05·T; document grants to users ~0.15·T. Grants are viewer / editor / owner = 70 / 20 / 10 %.
+   - **Shapes:**
+
+     | Shape | Group depth | Folder depth | Fanout | Cycle rate | Multi-path rate |
+     |---|---|---|---|---|---|
+     | shallow_wide | 2 | 2 | 50 | 0 | 0.05 |
+     | deep_narrow | 8 | 16 | 1 | 0 | 0 |
+     | cyclic | 4 | 4 | 5 | 0.25 | 0.05 |
+     | diamond_heavy | 4 | 4 | 5 | 0 | 0.5 |
+
+   - **Cycles** are generated only in group nesting, never in folders.
+   - **Loaded tuples** are valid from 2000-01-01.
+   - **Loading:** only `secureaccess_bench` is ever loaded; `reset_bench` refuses any other database.
+2. **Check workload:**
+   - 50 % allow and 50 % deny.
+   - Allows are spread round-robin over the realized path depths, using the oracle's `expand_with_depth`.
+   - Denies use the same sampled objects.
+   - Targets are 70 % documents and 30 % folders, with viewer / editor / owner = 60 / 25 / 15 %.
+   - `group#member` checks are not in the workload.
+3. **Write pairs.** Every write is a "do" followed by an "undo" through the same strategy, so all derived stores stay valid between strategies without reloading. An undo that fails is retried once without a timeout; a second failure aborts the configuration.
+   - Seven write types: grant/revoke user→document, grant/revoke group→folder, add/remove member, move a single-parent document.
+4. **Lookups and expands** (500 each) are benchmarked too. Their results are recorded as sizes.
+5. **Reads are interleaved.** There is one warmed-up connection per strategy, and the workloads run in blocks of 250 operations that cycle through the strategies (order rotated per block). This keeps machine drift from favouring one strategy.
+6. **Mixed workloads:** 2,002 operations per ratio (1000:1, 100:1, 10:1, 1:1) and strategy. Write slots alternate the do and the undo of a pair.
+7. **Consistency experiment.** A probe user's only path is a direct grant. A reader checks it in a loop inside one transaction (READ COMMITTED or REPEATABLE READ), and a writer revokes it after ⅓ of the run. Every check is recorded.
+8. **Plans** are captured with session-level `auto_explain`, after all timed phases of a configuration. Timed sessions assert that `auto_explain` is off.
+9. **Connections:**
+   - autocommit, so each operation is one transaction
+   - `prepare_threshold = 0`
+   - `statement_timeout` 30 s per operation
+   - timeouts, depth-limit errors and errors are recorded as statuses
+10. **Environment guard.** The harness refuses to run on battery power without `--allow-battery`. Before and after every configuration it records the power source, power plan, CPU load and free commit memory.
+11. **Output:** per-operation files are gzip-compressed CSV (`.csv.gz`); summary files are plain CSV.
+12. **Strategy C maintenance**, matching Strategy B's for fairness:
+    - Grants insert incrementally.
+    - Revocations examine only the candidate assignments: (groups reaching N) × users(M), and (object nodes reaching N with no group in between) × roles(M). Candidates are read from the stored state before the revoke and re-checked on the new graph.

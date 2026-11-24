@@ -37,12 +37,21 @@
 -- suffix M -> ... uses only old edges, so the stored assignments answer it;
 -- the prefix ... -> N is found in the new graph.
 --
--- REVOKE (recompute the affected part, then apply the difference): a
--- tuple contributes edges N -> M (_tuple_edges). Only these change:
---   * user_roles of the groups g with g#member reaching N (any path);
---   * role_permissions of the object nodes P reaching N by a path with no
---     group node (nothing is affected when N is itself a group node, because
---     permission paths stop at the first group).
+-- REVOKE (scoped delete-and-recheck, as Strategy B's revoke): a tuple
+-- contributes edges N -> M (_tuple_edges). A lost assignment must have used a
+-- removed edge, so the only candidates are
+--   * user_roles (u, g): g a group reaching N (any path), u in users(M);
+--   * role_permissions (P, role): P an object node reaching N by a path with no
+--     group node, role in roles(M) (nothing when N is itself a group node,
+--     because permission paths stop at the first group);
+-- with users(M) and roles(M) read from the stored assignments before the
+-- revoke. After revoking, each candidate is re-checked on the new graph (a
+-- walk over the group's userset nodes plus an index probe for the candidate
+-- users' direct tuples; the object-node walk for permissions) and deleted if it
+-- no longer holds. A revocation never inserts. Phase 6 review: the previous
+-- version recomputed the WHOLE membership of every affected group and every
+-- role of every affected permission; this one examines only the candidates,
+-- like Strategy B.
 -- The affected sets are computed before revoking (reachability only shrinks).
 -- With the configured namespace every tuple contributes at most one edge, and
 -- a path reaching N never uses N's own outgoing edge, so computing them after
@@ -252,6 +261,13 @@ RETURNS void
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    IF to_regclass('pg_temp.rbac_cand_users') IS NULL THEN
+        -- revoke candidates: users of the removed edges' targets (old stored state)
+        CREATE TEMP TABLE rbac_cand_users (user_id bigint NOT NULL PRIMARY KEY);
+        -- revoke candidates: roles of the removed edges' targets (old stored state)
+        CREATE TEMP TABLE rbac_cand_roles (role_kind text NOT NULL, source_id bigint NOT NULL,
+                                           PRIMARY KEY (role_kind, source_id));
+    END IF;
     IF to_regclass('pg_temp.rbac_groups') IS NULL THEN
         -- groups whose flattened membership must be recomputed
         CREATE TEMP TABLE rbac_groups (group_id bigint NOT NULL PRIMARY KEY);
@@ -264,13 +280,18 @@ BEGIN
         CREATE TEMP TABLE rbac_rp (object_type text NOT NULL, object_id bigint NOT NULL, action text NOT NULL,
                                    role_kind text NOT NULL, source_id bigint NOT NULL);
     ELSIF pg_total_relation_size('pg_temp.rbac_groups') + pg_total_relation_size('pg_temp.rbac_nodes')
-        + pg_total_relation_size('pg_temp.rbac_ur') + pg_total_relation_size('pg_temp.rbac_rp') > 8 * 1024 * 1024 THEN
-        TRUNCATE pg_temp.rbac_groups, pg_temp.rbac_nodes, pg_temp.rbac_ur, pg_temp.rbac_rp;
+        + pg_total_relation_size('pg_temp.rbac_ur') + pg_total_relation_size('pg_temp.rbac_rp')
+        + pg_total_relation_size('pg_temp.rbac_cand_users') + pg_total_relation_size('pg_temp.rbac_cand_roles')
+        > 8 * 1024 * 1024 THEN
+        TRUNCATE pg_temp.rbac_groups, pg_temp.rbac_nodes, pg_temp.rbac_ur, pg_temp.rbac_rp,
+                 pg_temp.rbac_cand_users, pg_temp.rbac_cand_roles;
     ELSE
         DELETE FROM pg_temp.rbac_groups;
         DELETE FROM pg_temp.rbac_nodes;
         DELETE FROM pg_temp.rbac_ur;
         DELETE FROM pg_temp.rbac_rp;
+        DELETE FROM pg_temp.rbac_cand_users;
+        DELETE FROM pg_temp.rbac_cand_roles;
     END IF;
 END;
 $$;
@@ -348,7 +369,19 @@ LANGUAGE plpgsql
 AS $$
 BEGIN
     PERFORM rbac._scratch_analyze('affected');
+    PERFORM rbac._fill_desired_ur();
+    PERFORM rbac._fill_desired_rp();
+    PERFORM rbac._scratch_analyze('desired');
+END;
+$$;
 
+
+-- Desired flattened membership of every group in pg_temp.rbac_groups (full recomputation).
+CREATE OR REPLACE FUNCTION rbac._fill_desired_ur()
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
     -- Flattened membership: users reachable from group:g#member over any edges.
     INSERT INTO pg_temp.rbac_ur (group_id, user_id)
     WITH RECURSIVE walk (group_id, node_type, node_id, node_rel) AS (
@@ -363,7 +396,16 @@ BEGIN
     SELECT DISTINCT w.group_id, w.node_id
       FROM walk AS w
      WHERE w.node_rel IS NULL;
+END;
+$$;
 
+
+-- Desired roles of every node in pg_temp.rbac_nodes.
+CREATE OR REPLACE FUNCTION rbac._fill_desired_rp()
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
     -- Roles of a permission: walk from the object node through object nodes
     -- only; the first group node reached is a group role, a user leaf reached
     -- without any group is that user's singleton role.
@@ -383,8 +425,99 @@ BEGIN
            w.node_id
       FROM walk AS w
      WHERE w.node_rel IS NULL OR w.node_type = 'group';
+END;
+$$;
 
-    PERFORM rbac._scratch_analyze('desired');
+
+-- Revoke candidates of one tuple in the OLD graph (see REVOKE): the users and
+-- the roles of every edge target M, read from the stored assignments.
+CREATE OR REPLACE FUNCTION rbac._collect_candidates(p_object_type text, p_object_id bigint, p_relation text,
+                                                    p_subject_type text, p_subject_id bigint,
+                                                    p_subject_relation text)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO pg_temp.rbac_cand_users (user_id)
+    SELECT DISTINCT u.user_id
+      FROM rbac._tuple_edges(p_object_type, p_object_id, p_relation,
+                             p_subject_type, p_subject_id, p_subject_relation) AS e
+     CROSS JOIN LATERAL rbac._users_of(e.to_type, e.to_id, e.to_rel) AS u
+    ON CONFLICT DO NOTHING;
+    INSERT INTO pg_temp.rbac_cand_roles (role_kind, source_id)
+    SELECT DISTINCT r.role_kind, r.source_id
+      FROM rbac._tuple_edges(p_object_type, p_object_id, p_relation,
+                             p_subject_type, p_subject_id, p_subject_relation) AS e
+     CROSS JOIN LATERAL rbac._roles_of(e.to_type, e.to_id, e.to_rel) AS r
+    ON CONFLICT DO NOTHING;
+END;
+$$;
+
+
+-- Scoped revocation (NEW graph): delete the candidate assignments that no
+-- longer hold. Only pairs (affected group, candidate user) and (affected
+-- permission, candidate role) are examined. Returns rows deleted.
+CREATE OR REPLACE FUNCTION rbac._apply_revoke(OUT deleted bigint)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_n bigint;
+BEGIN
+    deleted := 0;
+    -- user_roles: (u, g) holds iff some USERSET node reachable from g#member has a direct
+    -- `this` tuple naming user u. The walk visits userset nodes only (no user leaves);
+    -- candidate users are then matched by an index probe on their direct tuples.
+    DELETE FROM rbac.user_roles AS ur
+     USING (SELECT s.user_id, s.role_id
+              FROM pg_temp.rbac_groups AS g
+              JOIN rbac.roles AS r ON r.role_kind = 'group' AND r.source_id = g.group_id
+              JOIN rbac.user_roles AS s ON s.role_id = r.role_id
+              JOIN pg_temp.rbac_cand_users AS c ON c.user_id = s.user_id
+            EXCEPT
+            SELECT v.user_id, r.role_id
+              FROM (WITH RECURSIVE walk (group_id, node_type, node_id, node_rel) AS (
+                        SELECT g.group_id, 'group'::text, g.group_id, 'member'::text
+                          FROM pg_temp.rbac_groups AS g
+                        UNION
+                        SELECT w.group_id, e.next_type, e.next_id, e.next_rel
+                          FROM walk AS w
+                         CROSS JOIN LATERAL rbac._edges(w.node_type, w.node_id, w.node_rel) AS e
+                         WHERE e.next_rel IS NOT NULL          -- usersets only
+                    )
+                    SELECT DISTINCT w.group_id, t.subject_id AS user_id
+                      FROM walk AS w
+                      JOIN public.namespace_rewrites AS nw
+                        ON nw.object_type = w.node_type AND nw.relation = w.node_rel AND nw.rewrite_kind = 'this'
+                      JOIN pg_temp.rbac_cand_users AS c ON true
+                      JOIN public.relationship_tuples AS t
+                        ON t.object_type = w.node_type AND t.object_id = w.node_id AND t.relation = w.node_rel
+                       AND t.subject_type = 'user' AND t.subject_id = c.user_id
+                       AND t.subject_relation IS NULL AND t.valid_to IS NULL) AS v
+              JOIN rbac.roles AS r ON r.role_kind = 'group' AND r.source_id = v.group_id) AS x
+     WHERE ur.user_id = x.user_id
+       AND ur.role_id = x.role_id;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    deleted := deleted + v_n;
+
+    -- role_permissions: candidate roles of affected permissions that are no longer first terminals.
+    DELETE FROM rbac.role_permissions AS rp
+     USING (SELECT s.role_id, s.permission_id
+              FROM pg_temp.rbac_nodes AS n
+              JOIN rbac.permissions AS p
+                ON p.object_type = n.object_type AND p.object_id = n.object_id AND p.action = n.action
+              JOIN rbac.role_permissions AS s ON s.permission_id = p.permission_id
+              JOIN rbac.roles AS r ON r.role_id = s.role_id
+              JOIN pg_temp.rbac_cand_roles AS c ON c.role_kind = r.role_kind AND c.source_id = r.source_id
+            EXCEPT
+            SELECT r.role_id, p.permission_id
+              FROM pg_temp.rbac_rp AS d
+              JOIN rbac.roles AS r ON r.role_kind = d.role_kind AND r.source_id = d.source_id
+              JOIN rbac.permissions AS p
+                ON p.object_type = d.object_type AND p.object_id = d.object_id AND p.action = d.action) AS x
+     WHERE rp.role_id = x.role_id
+       AND rp.permission_id = x.permission_id;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    deleted := deleted + v_n;
 END;
 $$;
 

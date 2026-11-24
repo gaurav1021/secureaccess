@@ -12,9 +12,8 @@
 -- permissions, created on first use) are not counted; rbac.stats() reports them.
 --
 -- MECHANISM: explicit procedures, as in Strategy B (see 010_graph.sql).
--- Grants insert the new assignments incrementally (GRANT); revocations
--- recompute the affected part of the mapping from the tuples and make the
--- stored assignments equal to it (REVOKE). Phase 6 changed grants from
+-- Grants insert the new assignments incrementally (GRANT); revocations delete
+-- the candidate assignments that no longer hold after a scoped re-check (REVOKE). Phase 6 changed grants from
 -- recomputation to incremental insertion after the smoke benchmark showed
 -- recomputation costing RBAC grants several times Strategy B's.
 --
@@ -146,15 +145,19 @@ BEGIN
         RETURN QUERY SELECT 0, 0, 0::bigint, 0::bigint;
         RETURN;
     END IF;
-    -- Affected sets in the OLD graph (reachability only shrinks), then revoke.
+    -- Affected sets and candidates in the OLD graph (reachability only shrinks), then revoke.
     PERFORM rbac._scratch_reset();
     PERFORM rbac._collect_affected(p_object_type, p_object_id, p_relation,
                                    p_subject_type, p_subject_id, p_subject_relation);
+    PERFORM rbac._collect_candidates(p_object_type, p_object_id, p_relation,
+                                     p_subject_type, p_subject_id, p_subject_relation);
     v_tuples := public.tuple_revoke(p_object_type, p_object_id, p_relation,
                                     p_subject_type, p_subject_id, p_subject_relation);
-    PERFORM rbac._fill_desired();
-    SELECT a.inserted, a.deleted INTO v_apply FROM rbac._apply_desired() AS a;
-    RETURN QUERY SELECT 0, v_tuples, v_apply.inserted, v_apply.deleted;
+    -- Re-check only the candidates on the NEW graph (010_graph.sql, REVOKE).
+    PERFORM rbac._scratch_analyze('affected');
+    PERFORM rbac._fill_desired_rp();
+    SELECT a.deleted INTO v_apply FROM rbac._apply_revoke() AS a;
+    RETURN QUERY SELECT 0, v_tuples, 0::bigint, v_apply.deleted;
 END;
 $$;
 

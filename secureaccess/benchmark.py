@@ -4,23 +4,26 @@ Purpose: for every (scale, shape) configuration, on the benchmark database only:
   1. load      generate the graph, COPY it into secureaccess_bench, build Strategy
                B's closure and Strategy C's RBAC tables (rebuild()), VACUUM ANALYZE;
                record times, row counts, storage per table and the expressiveness metric.
-  2. reads     per repetition, per strategy (order rotated each repetition): a warm-up,
-               then the check workload (50 % allow / 50 % deny across path depths),
-               lookups and expands. Every check is compared with the oracle's answer.
-  3. plans     EXPLAIN (ANALYZE, BUFFERS) of representative operations, captured with
-               session-level auto_explain (nested statements inside the functions).
-  4. writes    per repetition, per strategy: write pairs (do + undo) of every type;
+  2. reads     per repetition: one warmed-up connection per strategy; the check workload
+               (50 % allow / 50 % deny across path depths), lookups and expands run in
+               blocks of READ_BLOCK operations that cycle through the strategies (order
+               rotated per block). Every check is compared with the oracle's answer.
+  3. writes    per repetition, per strategy: write pairs (do + undo) of every type;
                latency and rows touched (tuples and derived rows).
-  5. mixed     read:write ratios (default 1000:1, 100:1, 10:1, 1:1); write slots
+  4. mixed     read:write ratios (default 1000:1, 100:1, 10:1, 1:1); write slots
                alternate the do and undo of a pair, so reads run against the changed state.
-  6. consistency  a reader checks a probe permission in a loop under READ COMMITTED or
+  5. consistency  a reader checks a probe permission in a loop under READ COMMITTED or
                REPEATABLE READ while a writer revokes it; every check is recorded.
+  6. plans     EXPLAIN (ANALYZE, BUFFERS) of representative operations, captured with
+               session-level auto_explain (nested statements inside the functions). Runs
+               after every timed phase; timed sessions assert auto_explain is off.
   7. verify    Strategy B and C state equals a full recomputation (diff() empty).
 
-Method: one connection per strategy and phase, autocommit (one transaction per
-operation), prepared statements (prepare_threshold 0), client-side timing with
-time.perf_counter_ns(), statement_timeout per operation. Timeouts, depth-limit
-errors and other errors are recorded as results, never discarded.
+Method: autocommit (one transaction per operation), prepared statements
+(prepare_threshold 0), client-side timing with time.perf_counter_ns(),
+statement_timeout per operation. Timeouts, depth-limit errors and other errors are
+recorded as results, never discarded. The harness refuses to start on battery power
+or while a server setting waits for a restart; env.json records the settings.
 
 Output layout (under the chosen output directory):
   env.json                     machine, PostgreSQL settings, driver, git commit, profile
@@ -45,13 +48,14 @@ import gzip
 import json
 import platform
 import random
+import shutil
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -63,6 +67,7 @@ from secureaccess.db import REPO_ROOT, connect
 from secureaccess.generator import SHAPES, Graph, config_seed, generate, load_graph, reset_bench
 from secureaccess.oracle import Oracle, RelationTuple
 from secureaccess.oracle_loader import load_namespace
+from secureaccess.runcontrol import CapExceeded, Guard, Progress, TimeoutBudget
 from secureaccess.workload import (CheckOp, WriteOp, build_checks, build_expands, build_lookups,
                                    build_writes)
 
@@ -84,6 +89,17 @@ class Profile:
     statement_timeout_s: int = 30
     build_timeout_s: int = 3600
     verify: bool = True
+    # Phase 7 caps (None = no cap). A configuration over its time or disk cap is recorded as
+    # infeasible (runcontrol.Guard); a strategy whose build exceeds build_time_cap_s or the disk
+    # cap is recorded as infeasible for that configuration while the others continue.
+    config_time_cap_s: int | None = None
+    build_time_cap_s: int | None = None
+    disk_cap_gb: float | None = None
+    timeout_skip_after: int | None = 20          # per (phase, strategy, operation): see TimeoutBudget
+    scale_overrides: dict = field(default_factory=dict)   # {"XL": {"checks": 2000, ...}}
+
+    def for_scale(self, scale: str) -> "Profile":
+        return replace(self, **self.scale_overrides.get(scale, {}))
 
 
 PROFILES: dict[str, Profile] = {
@@ -116,6 +132,16 @@ def power_snapshot() -> dict:
         " free_ram_gb = [math]::Round($os.FreePhysicalMemory/1MB, 2) }")
 
 
+def unapplied_settings(conn: psycopg.Connection) -> list[str]:
+    """Configuration-file settings the server has not applied (e.g. waiting for a restart).
+    pg_settings.pending_restart alone missed an ALTER SYSTEM shared_buffers change."""
+    rows = conn.execute("SELECT name, setting, error FROM pg_file_settings WHERE NOT applied AND error IS NOT NULL")
+    file_rows = [f"{n} = {v} ({e})" for n, v, e in rows.fetchall()]
+    pending = [f"{n} (pending restart)" for (n,) in
+               conn.execute("SELECT name FROM pg_settings WHERE pending_restart").fetchall()]
+    return file_rows + pending
+
+
 def capture_env(profile_name: str, profile: Profile, base_seed: int) -> dict:
     machine = _powershell_json(
         "$c = Get-CimInstance Win32_Processor | Select-Object -First 1; $s = Get-CimInstance Win32_ComputerSystem;"
@@ -123,12 +149,16 @@ def capture_env(profile_name: str, profile: Profile, base_seed: int) -> dict:
         "[pscustomobject]@{ cpu = $c.Name; cores = $c.NumberOfCores; logical_processors = $c.NumberOfLogicalProcessors;"
         " ram_gb = [math]::Round($s.TotalPhysicalMemory/1GB, 1); os = $o.Caption; os_version = $o.Version }")
     with connect("bench") as conn:
-        settings = dict(conn.execute(
-            """SELECT name, setting || coalesce(' ' || unit, '') FROM pg_settings
+        settings = {name: {"value": value, "source": source, "sourcefile": sourcefile, "pending_restart": pending}
+                    for name, value, source, sourcefile, pending in conn.execute(
+            """SELECT name, setting || coalesce(' ' || unit, ''), source, sourcefile, pending_restart
+                 FROM pg_settings
                 WHERE name IN ('shared_buffers', 'work_mem', 'effective_cache_size', 'maintenance_work_mem',
                                'max_parallel_workers_per_gather', 'random_page_cost', 'jit', 'max_wal_size',
-                               'synchronous_commit', 'hash_mem_multiplier')""").fetchall())
+                               'synchronous_commit', 'hash_mem_multiplier', 'shared_preload_libraries',
+                               'session_preload_libraries')""").fetchall()}
         version = conn.execute("SELECT version()").fetchone()[0]   # type: ignore[index]
+        unapplied = unapplied_settings(conn)
     git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=REPO_ROOT, capture_output=True, text=True).stdout.strip())
     return {
@@ -136,7 +166,7 @@ def capture_env(profile_name: str, profile: Profile, base_seed: int) -> dict:
         "machine": machine,
         "python": sys.version.split()[0],
         "platform": platform.platform(),
-        "postgresql": {"version": version, "settings": settings},
+        "postgresql": {"version": version, "settings": settings, "unapplied_file_settings": unapplied},
         "driver": driver.active_implementation(),
         "git": {"commit": git, "dirty": dirty},
         "profile": {"name": profile_name, **asdict(profile)},
@@ -172,6 +202,9 @@ class CsvLog:
         self._file.close()
 
 
+GUARD: Guard | None = None          # the running configuration's cap guard (set by run_config)
+
+
 @dataclass
 class Outcome:
     latency_ns: int
@@ -189,18 +222,37 @@ def timed(fn: Callable[..., object], *args: object) -> Outcome:
     except DepthLimitExceeded as exc:
         return Outcome(time.perf_counter_ns() - t0, "depth_limit", error=str(exc).splitlines()[0])
     except psycopg.errors.QueryCanceled as exc:
-        return Outcome(time.perf_counter_ns() - t0, "timeout", error=str(exc).splitlines()[0])
+        status = "cap_exceeded" if GUARD is not None and GUARD.reason is not None else "timeout"
+        return Outcome(time.perf_counter_ns() - t0, status, error=str(exc).splitlines()[0])
     except Exception as exc:  # recorded, not raised: one failing operation must not end the run
         return Outcome(time.perf_counter_ns() - t0, "error", error=f"{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}")
 
 
-@contextmanager
-def bench_conn(statement_timeout_s: int, autocommit: bool = True) -> Iterator[psycopg.Connection]:
+def assert_no_auto_explain(conn: psycopg.Connection) -> None:
+    """Timed sessions must not run auto_explain (it adds work to every statement). It is loaded only
+    in the plans phase's own session, which runs after all timed phases of a configuration."""
+    row = conn.execute("SELECT current_setting('auto_explain.log_min_duration', true)").fetchone()
+    if row is not None and row[0] not in (None, "-1"):
+        raise RuntimeError(f"auto_explain is active in a timed session (log_min_duration = {row[0]})")
+
+
+def timed_conn(statement_timeout_s: int, autocommit: bool = True) -> psycopg.Connection:
+    """A benchmark-database connection for timed work: prepared statements from the first
+    execution, a statement timeout, and auto_explain verified off."""
     conn = connect("bench", autocommit=autocommit)
     conn.prepare_threshold = 0                       # server-side prepared statements from the first execution
     conn.execute(f"SET statement_timeout = '{int(statement_timeout_s)}s'")
+    assert_no_auto_explain(conn)
+    if GUARD is not None:
+        GUARD.register(conn)                         # cancelled by the guard when a cap is exceeded
     if not autocommit:
         conn.commit()
+    return conn
+
+
+@contextmanager
+def bench_conn(statement_timeout_s: int, autocommit: bool = True) -> Iterator[psycopg.Connection]:
+    conn = timed_conn(statement_timeout_s, autocommit)
     try:
         yield conn
     finally:
@@ -230,11 +282,30 @@ class Config:
     raw: Path
     plans: Path
     base_seed: int
+    guard: Guard
+    budget: TimeoutBudget
     available: list[str] = field(default_factory=list)
+    infeasible: list[dict[str, object]] = field(default_factory=list)
 
     @property
     def tag(self) -> dict[str, str]:
         return {"scale": self.scale, "shape": self.shape}
+
+    def record_infeasible(self, scope: str, strategy: str, phase: str, reason: str, detail: str = "") -> None:
+        self.infeasible.append(dict(scope=scope, strategy=strategy, phase=phase, reason=reason,
+                                    elapsed_s=round(self.guard.elapsed_s(), 1),
+                                    max_db_bytes=self.guard.max_db_bytes, detail=detail))
+        log = CsvLog(self.raw / "infeasible.csv", ["scale", "shape", "scope", "strategy", "phase", "reason",
+                                                   "elapsed_s", "max_db_bytes", "detail"])
+        try:
+            for row in self.infeasible:
+                log.row(**self.tag, **row)
+        finally:
+            log.close()
+
+
+DERIVED_TABLES = {"rebac_closure": ["rebac_closure.closure"],
+                  "rbac": ["rbac.role_permissions", "rbac.user_roles", "rbac.permissions", "rbac.roles"]}
 
 
 def phase_load(cfg: Config, graph: Graph) -> None:
@@ -249,16 +320,30 @@ def phase_load(cfg: Config, graph: Graph) -> None:
             log.row(**cfg.tag, step="copy_load", seconds=round(time.perf_counter() - t0, 3),
                     rows=len(graph.tuples), status="ok",
                     detail=f"entities={len(graph.entity_rows())} seed={graph.seed}")
+            cfg.guard.check()
             cfg.available = ["rebac_cte"] if "rebac_cte" in cfg.strategies else []
             for name in ("rebac_closure", "rbac"):
                 if name not in cfg.strategies:
                     continue
+                limits = [v for v in (cfg.profile.build_time_cap_s, cfg.profile.build_timeout_s,
+                                      cfg.guard.remaining_s()) if v is not None]
+                conn.execute(f"SET statement_timeout = '{int(min(limits))}s'")
                 out = timed(STRATEGIES[name](conn).rebuild)
                 deleted_inserted = out.result if out.status == "ok" else ("", "")
                 log.row(**cfg.tag, step=f"build_{name}", seconds=round(out.latency_ns / 1e9, 3),
                         rows=deleted_inserted[1], status=out.status, detail=out.error)   # type: ignore[index]
                 if out.status == "ok":
                     cfg.available.append(name)
+                    continue
+                # Infeasible for this strategy: free its space, continue with the others.
+                reason = cfg.guard.reason or (f"build exceeded {int(min(limits))} s" if out.status == "timeout"
+                                              else out.status)
+                cfg.record_infeasible("strategy", name, "build", reason, out.error)
+                conn.execute("SET statement_timeout = 0")
+                conn.execute(f"TRUNCATE {', '.join(DERIVED_TABLES[name])}")
+                cfg.guard.clear_disk()
+                cfg.guard.check()                     # a time cap ends the whole configuration
+            conn.execute(f"SET statement_timeout = '{int(cfg.profile.build_timeout_s)}s'")
             t0 = time.perf_counter()
             for table in ("public.entities", "public.users", "public.groups", "public.objects",
                           "public.relationship_tuples", "rebac_closure.closure", "rbac.roles", "rbac.permissions",
@@ -328,7 +413,8 @@ def phase_reads(cfg: Config, checks: list[CheckOp], lookups: list, expands: list
 
     def run_check(name: str, adapter: object, rep: int, block: int, i: int) -> None:
         c = checks[i]
-        out = timed(adapter.check, c.user_id, c.relation, c.object_type, c.object_id)   # type: ignore[attr-defined]
+        out = _budgeted(cfg, ("reads", name, "check"),
+                        lambda: timed(adapter.check, c.user_id, c.relation, c.object_type, c.object_id))   # type: ignore[attr-defined]
         log.row(**cfg.tag, strategy=name, rep=rep, op="check", block=block, seq=i, user_id=c.user_id,
                 relation=c.relation, object_type=c.object_type, object_id=c.object_id,
                 expected=c.expected, depth="" if c.depth is None else c.depth,
@@ -338,7 +424,7 @@ def phase_reads(cfg: Config, checks: list[CheckOp], lookups: list, expands: list
 
     def run_lookup(name: str, adapter: object, rep: int, block: int, i: int) -> None:
         u, rel, otype = lookups[i]
-        out = timed(adapter.lookup, u, rel, otype)   # type: ignore[attr-defined]
+        out = _budgeted(cfg, ("reads", name, "lookup"), lambda: timed(adapter.lookup, u, rel, otype))   # type: ignore[attr-defined]
         log.row(**cfg.tag, strategy=name, rep=rep, op="lookup", block=block, seq=i, user_id=u, relation=rel,
                 object_type=otype, object_id="", expected="", depth="",
                 result=len(out.result) if out.status == "ok" else "", correct="",   # type: ignore[arg-type]
@@ -346,7 +432,7 @@ def phase_reads(cfg: Config, checks: list[CheckOp], lookups: list, expands: list
 
     def run_expand(name: str, adapter: object, rep: int, block: int, i: int) -> None:
         rel, otype, oid = expands[i]
-        out = timed(adapter.expand, rel, otype, oid)   # type: ignore[attr-defined]
+        out = _budgeted(cfg, ("reads", name, "expand"), lambda: timed(adapter.expand, rel, otype, oid))   # type: ignore[attr-defined]
         log.row(**cfg.tag, strategy=name, rep=rep, op="expand", block=block, seq=i, user_id="", relation=rel,
                 object_type=otype, object_id=oid, expected="", depth="",
                 result=len(out.result) if out.status == "ok" else "", correct="",   # type: ignore[arg-type]
@@ -354,16 +440,18 @@ def phase_reads(cfg: Config, checks: list[CheckOp], lookups: list, expands: list
 
     try:
         for rep in range(p.reps):
-            conns = {name: connect("bench", autocommit=True) for name in cfg.available}
+            conns = {name: timed_conn(p.statement_timeout_s) for name in cfg.available}
             try:
                 adapters = {}
                 for name, conn in conns.items():
-                    conn.prepare_threshold = 0
-                    conn.execute(f"SET statement_timeout = '{int(p.statement_timeout_s)}s'")
                     adapters[name] = STRATEGIES[name](conn)
                     for i in range(p.warmup):                            # warm-up, not recorded
+                        cfg.guard.check()
+                        if cfg.budget.exhausted(("reads", name, "check")):
+                            break
                         c = checks[i % len(checks)]
-                        timed(adapters[name].check, c.user_id, c.relation, c.object_type, c.object_id)
+                        w = timed(adapters[name].check, c.user_id, c.relation, c.object_type, c.object_id)
+                        cfg.budget.record(("reads", name, "check"), w.status)
                 block = 0
                 for runner, n in ((run_check, len(checks)), (run_lookup, len(lookups)), (run_expand, len(expands))):
                     for rng_ in _blocks(n, READ_BLOCK):
@@ -378,6 +466,20 @@ def phase_reads(cfg: Config, checks: list[CheckOp], lookups: list, expands: list
         log.close()
 
 
+def _budgeted(cfg: Config, key: tuple[str, ...], run: Callable[[], Outcome]) -> Outcome:
+    """Run one timed operation unless the configuration is over a cap (raises CapExceeded) or this
+    (phase, strategy, operation) has used up its timeout budget (recorded as skipped)."""
+    cfg.guard.check()
+    if cfg.budget.exhausted(key):
+        return Outcome(0, "skipped_after_timeouts",
+                       error=f"{cfg.budget.limit} statement timeouts in {'/'.join(key)}")
+    out = run()
+    cfg.budget.record(key, out.status)
+    if out.status == "cap_exceeded":
+        cfg.guard.check()
+    return out
+
+
 def _apply(adapter: object, m: object) -> Outcome:
     return timed(getattr(adapter, m.method), *m.args)   # type: ignore[attr-defined]
 
@@ -388,6 +490,8 @@ def _undo(adapter: object, conn: psycopg.Connection, w: WriteOp) -> tuple[Outcom
     out = _apply(adapter, w.undo)
     if out.status == "ok":
         return out, "undo"
+    if GUARD is not None and GUARD.reason is not None:
+        raise CapExceeded(GUARD.reason)          # the configuration ends; the next one reloads the database
     conn.execute("SET statement_timeout = 0")
     try:
         retry = _apply(adapter, w.undo)
@@ -409,7 +513,7 @@ def phase_writes(cfg: Config, writes: list[WriteOp]) -> None:
                 with bench_conn(p.statement_timeout_s) as conn:
                     adapter = STRATEGIES[name](conn)
                     for i, w in enumerate(writes):
-                        out = _apply(adapter, w.do)
+                        out = _budgeted(cfg, ("writes", name, w.kind), lambda: _apply(adapter, w.do))
                         log.row(**cfg.tag, strategy=name, rep=rep, op_type=w.kind, phase="do", seq=i,
                                 args=json.dumps(w.do.args), latency_ns=out.latency_ns, status=out.status,
                                 **mutation_columns(out.result), error=out.error)
@@ -440,7 +544,7 @@ def phase_mixed(cfg: Config, checks: list[CheckOp], writes: list[WriteOp]) -> No
                             if pending is None:
                                 w = writes[write_i % len(writes)]
                                 write_i += 1
-                                out = _apply(adapter, w.do)
+                                out = _budgeted(cfg, ("mixed", name, str(ratio)), lambda: _apply(adapter, w.do))
                                 pending = w if out.status == "ok" else None
                                 log.row(**cfg.tag, strategy=name, ratio=ratio, seq=seq, kind="write",
                                         op_type=w.kind, phase="do", latency_ns=out.latency_ns, status=out.status,
@@ -454,7 +558,9 @@ def phase_mixed(cfg: Config, checks: list[CheckOp], writes: list[WriteOp]) -> No
                         else:
                             c = checks[read_i % len(checks)]
                             read_i += 1
-                            out = timed(adapter.check, c.user_id, c.relation, c.object_type, c.object_id)
+                            out = _budgeted(cfg, ("mixed", name, str(ratio)),
+                                            lambda: timed(adapter.check, c.user_id, c.relation, c.object_type,
+                                                          c.object_id))
                             log.row(**cfg.tag, strategy=name, ratio=ratio, seq=seq, kind="read", op_type="check",
                                     phase="", latency_ns=out.latency_ns, status=out.status, error=out.error)
                     if pending is not None:                    # restore state; recorded as tail
@@ -474,6 +580,7 @@ def phase_consistency(cfg: Config, graph: Graph) -> None:
                                                "end_ns", "result", "status", "error"])
     p = cfg.profile
     doc = graph.documents[0]
+    cfg.guard.check()
     try:
         with bench_conn(p.statement_timeout_s) as setup:
             row = setup.execute("SELECT public.create_user('consistency probe')").fetchone()
@@ -530,6 +637,7 @@ def phase_plans(cfg: Config, checks: list[CheckOp], lookups: list, expands: list
     deny = next((c for c in checks if not c.expected), None)
     grant = next(w for w in writes if w.kind == "grant_group_folder")
     for name in cfg.available:
+        cfg.guard.check()
         with bench_conn(cfg.profile.statement_timeout_s) as conn:
             notices: list[str] = []
             conn.add_notice_handler(lambda d: notices.append(d.message_primary or ""))
@@ -566,6 +674,7 @@ def phase_verify(cfg: Config) -> None:
         with bench_conn(cfg.profile.build_timeout_s) as conn:
             for name in ("rebac_closure", "rbac"):
                 if name in cfg.available:
+                    cfg.guard.check()
                     out = timed(STRATEGIES[name](conn).diff)
                     ok = out.status == "ok" and out.result == []
                     log.row(**cfg.tag, check=f"{name}_diff_empty", status="ok" if ok else "FAILED",
@@ -575,49 +684,96 @@ def phase_verify(cfg: Config) -> None:
         log.close()
 
 
-def run_config(scale: str, shape: str, profile: Profile, strategies: list[str], out: Path, base_seed: int) -> None:
+def run_config(scale: str, shape: str, profile: Profile, strategies: list[str], out: Path, base_seed: int) -> str:
+    """Run one configuration. Returns "completed", or "infeasible" when a cap ended it early."""
+    global GUARD
     tag = f"{scale}_{shape}"
-    cfg = Config(scale, shape, profile, strategies, out / "raw" / tag, out / "plans" / tag, base_seed)
-    print(f"[{datetime.now():%H:%M:%S}] {tag}: generate", flush=True)
-    graph = generate(shape, scale, base_seed)
-    print(f"[{datetime.now():%H:%M:%S}] {tag}: load ({len(graph.tuples)} tuples)", flush=True)
-    phase_load(cfg, graph)
-    print(f"[{datetime.now():%H:%M:%S}] {tag}: workloads (available: {cfg.available})", flush=True)
-    with connect("bench") as conn:
-        namespace = load_namespace(conn)
-    oracle = Oracle(namespace, [RelationTuple(*t, valid_from=datetime(2000, 1, 1, tzinfo=UTC)) for t in graph.tuples])
-    rng = random.Random(config_seed(base_seed, scale, shape) + 1)
-    checks = build_checks(graph, oracle, profile.checks, rng)
-    lookups = build_lookups(graph, profile.lookups, rng)
-    expands = build_expands(graph, profile.expands, rng)
-    writes = build_writes(graph, profile.writes_per_type, rng)
-    save_checks(cfg, checks)
-    for label, phase in (("reads", lambda: phase_reads(cfg, checks, lookups, expands)),
-                         ("plans", lambda: phase_plans(cfg, checks, lookups, expands, writes)),
-                         ("writes", lambda: phase_writes(cfg, writes)),
-                         ("mixed", lambda: phase_mixed(cfg, checks, writes)),
-                         ("consistency", lambda: phase_consistency(cfg, graph)),
-                         ("verify", lambda: phase_verify(cfg) if profile.verify else None)):
-        print(f"[{datetime.now():%H:%M:%S}] {tag}: {label}", flush=True)
-        phase()
-    print(f"[{datetime.now():%H:%M:%S}] {tag}: done", flush=True)
+    for d in (out / "raw" / tag, out / "plans" / tag):       # a re-run (e.g. after a crash) starts clean
+        shutil.rmtree(d, ignore_errors=True)
+    guard = Guard(profile.config_time_cap_s,
+                  None if profile.disk_cap_gb is None else int(profile.disk_cap_gb * 2**30)).start()
+    GUARD = guard
+    cfg = Config(scale, shape, profile, strategies, out / "raw" / tag, out / "plans" / tag, base_seed,
+                 guard=guard, budget=TimeoutBudget(profile.timeout_skip_after))
+    label = "generate"
+    try:
+        print(f"[{datetime.now():%H:%M:%S}] {tag}: generate", flush=True)
+        graph = generate(shape, scale, base_seed)
+        label = "load"
+        print(f"[{datetime.now():%H:%M:%S}] {tag}: load ({len(graph.tuples)} tuples)", flush=True)
+        phase_load(cfg, graph)
+        label = "workloads"
+        print(f"[{datetime.now():%H:%M:%S}] {tag}: workloads (available: {cfg.available})", flush=True)
+        with connect("bench") as conn:
+            namespace = load_namespace(conn)
+        oracle = Oracle(namespace, [RelationTuple(*t, valid_from=datetime(2000, 1, 1, tzinfo=UTC))
+                                    for t in graph.tuples])
+        rng = random.Random(config_seed(base_seed, scale, shape) + 1)
+        checks = build_checks(graph, oracle, profile.checks, rng)
+        lookups = build_lookups(graph, profile.lookups, rng)
+        expands = build_expands(graph, profile.expands, rng)
+        writes = build_writes(graph, profile.writes_per_type, rng)
+        del oracle
+        save_checks(cfg, checks)
+        guard.check()
+        # plans last: its session loads auto_explain, which no timed phase may run with.
+        for label, phase in (("reads", lambda: phase_reads(cfg, checks, lookups, expands)),
+                             ("writes", lambda: phase_writes(cfg, writes)),
+                             ("mixed", lambda: phase_mixed(cfg, checks, writes)),
+                             ("consistency", lambda: phase_consistency(cfg, graph)),
+                             ("plans", lambda: phase_plans(cfg, checks, lookups, expands, writes)),
+                             ("verify", lambda: phase_verify(cfg) if profile.verify else None)):
+            print(f"[{datetime.now():%H:%M:%S}] {tag}: {label}", flush=True)
+            phase()
+        status = "completed"
+    except CapExceeded as exc:
+        cfg.record_infeasible("config", "", label, str(exc), "phases from this one on did not complete")
+        print(f"[{datetime.now():%H:%M:%S}] {tag}: INFEASIBLE in {label}: {exc}", flush=True)
+        status = "infeasible"
+    finally:
+        guard.stop()
+        GUARD = None
+    print(f"[{datetime.now():%H:%M:%S}] {tag}: {status}", flush=True)
+    return status
 
 
 def run(out: Path, profile_name: str, scales: list[str], shapes: list[str], strategies: list[str],
-        base_seed: int = 42, allow_battery: bool = False) -> None:
+        base_seed: int = 42, allow_battery: bool = False, resume: bool = False) -> None:
+    """Run every (scale, shape) configuration. With resume=True, configurations already finished
+    (completed or infeasible) in out/progress.json are skipped; the rest run from scratch."""
     profile = PROFILES[profile_name]
+    progress = Progress(out) if (out / "progress.json").exists() else None
+    if progress is not None and progress.configs and not resume:
+        raise SystemExit(f"{out} already holds a run ({len(progress.configs)} configurations finished); "
+                         "pass --resume to continue it or choose another --out")
     power = power_snapshot()
     if not power.get("on_ac", True) and not allow_battery:
         raise SystemExit("refusing to benchmark on battery power (pass --allow-battery to record anyway)")
+    with connect("bench") as conn:
+        unapplied = unapplied_settings(conn)
+    if unapplied:
+        raise SystemExit(f"refusing to benchmark: server settings not applied yet: {unapplied} (restart PostgreSQL)")
     out.mkdir(parents=True, exist_ok=True)
-    env = capture_env(profile_name, profile, base_seed)
+    progress = progress or Progress(out)
+    env_path = out / "env.json"
+    if resume and env_path.exists():
+        env = json.loads(env_path.read_text(encoding="utf-8"))
+        env.setdefault("resumed", []).append(capture_env(profile_name, profile, base_seed))
+    else:
+        env = capture_env(profile_name, profile, base_seed)
     env["run"] = {"scales": scales, "shapes": shapes, "strategies": strategies, "allow_battery": allow_battery}
-    (out / "env.json").write_text(json.dumps(env, indent=2, default=str) + "\n", encoding="utf-8")
+    env_path.write_text(json.dumps(env, indent=2, default=str) + "\n", encoding="utf-8")
+    progress.start_segment({"resume": resume, "power": power_snapshot()})
     for scale in scales:
         for shape in shapes:
             if shape not in SHAPES:
                 raise ValueError(f"unknown shape {shape!r}")
-            run_config(scale, shape, profile, strategies, out, base_seed)
+            tag = f"{scale}_{shape}"
+            if progress.finished(tag):
+                print(f"[{datetime.now():%H:%M:%S}] {tag}: already {progress.configs[tag]['status']}, skipped", flush=True)
+                continue
+            status = run_config(scale, shape, profile.for_scale(scale), strategies, out, base_seed)
+            progress.mark(tag, status)
     env["finished_at"] = datetime.now(UTC).isoformat()
     env["power_at_end"] = power_snapshot()
     (out / "env.json").write_text(json.dumps(env, indent=2, default=str) + "\n", encoding="utf-8")
