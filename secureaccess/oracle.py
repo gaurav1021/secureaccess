@@ -40,7 +40,7 @@ Known limitations:
 
 from __future__ import annotations
 
-from collections import deque
+from collections import ChainMap, deque
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -203,6 +203,41 @@ class Oracle:
     def check_at(self, user_id: int, relation: str, object_type: str, object_id: int, at: datetime) -> bool:
         """Historical check: evaluate only tuples whose [valid_from, valid_to) contains `at`."""
         return self.check(user_id, relation, object_type, object_id, at)
+
+    # -- derived views ----------------------------------------------------------------
+
+    def with_changes(
+        self,
+        added: Iterable[RelationTuple] = (),
+        removed: Iterable[tuple[str, int, str, str, int, str | None]] = (),
+    ) -> Oracle:
+        """A view of the CURRENT state with `added` tuples activated and the active tuples
+        matching the six-column keys in `removed` dropped. It shares this oracle's index and
+        copies only the touched nodes, so it is cheap for a few changes on a large graph.
+        Only current-state evaluation (at=None) is meaningful on the view; the tuple history
+        and `tuples` are not updated."""
+        changed: dict[Node, list[RelationTuple]] = {}
+
+        def bucket(node: Node) -> list[RelationTuple]:
+            if node not in changed:
+                changed[node] = [t for t in self._by_node.get(node, ()) if t.valid_to is None]
+            return changed[node]
+
+        for key in removed:
+            node = (key[0], key[1], key[2])
+            bucket(node)[:] = [t for t in bucket(node)
+                               if (t.object_type, t.object_id, t.relation, t.subject_type, t.subject_id,
+                                   t.subject_relation) != tuple(key)]
+        for t in added:
+            if t.valid_to is not None:
+                raise ValueError("with_changes adds active tuples only")
+            bucket((t.object_type, t.object_id, t.relation)).append(t)
+        view = object.__new__(Oracle)
+        view.namespace = self.namespace
+        view.tuples = self.tuples
+        view._objects = self._objects
+        view._by_node = ChainMap(changed, self._by_node)   # type: ignore[assignment]
+        return view
 
     def expand(self, relation: str, object_type: str, object_id: int, at: datetime | None = None) -> frozenset[int]:
         """All user IDs that have `relation` on the object (flattened)."""

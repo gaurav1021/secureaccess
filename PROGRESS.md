@@ -1,5 +1,46 @@
 # SecureAccess — Progress Log
 
+## 2026-11-27 — Phase 7 preparation: approved plan, build caps, oracle labels in the mixed phase
+
+The user approved the Phase 7 plan with changes. The parameters are recorded in CLAUDE.md 11.3 and the `full` profile in `secureaccess/benchmark.py`.
+
+### Planning measurements (planning estimates only, not results)
+These numbers come from reduced probe runs at M and from sampling the closure size of 200 users at L and 20 at XL. They chose the caps and the reduced build caps, and they are not used as results anywhere.
+
+| Scale | Closure rows | RBAC build | Strategy A: check / lookup |
+|---|---|---|---|
+| M | 0.77M–4.41M (0.16–0.94 GB); built in 44–632 s | 2–4 s | (full M estimate: about 3.3 h) |
+| L | shallow_wide 4.2M, deep_narrow 33.4M, diamond_heavy 33.7M, cyclic 404M | 18–253 s | 2–6.3 ms / 15–70 ms; cyclic 649 ms / 17 s |
+| XL | shallow_wide 32.8M, deep_narrow 306M, diamond_heavy 637M, cyclic not measured | 212–631 s; cyclic over 45 min | 2.5–6 ms / 14–84 ms; cyclic 5.6 s, every sampled lookup timed out at 30 s |
+
+### Harness changes
+- **Per-build caps** (`Profile.build_cap_overrides`): 30 minutes for the five builds projected far above their cap.
+  - **Measuring a cancelled build:** a build cancelled by its cap is rolled back. The rows it had inserted are counted from `pg_stat_all_tables.n_tup_ins`, which also counts rows of rolled-back transactions. The count is read after a forced stats flush (`insert_counts`).
+  - **What is recorded:** `load.csv` and `infeasible.csv` hold the elapsed time, the cap and its kind (standard or reduced), the rows built, the rows per second and the rows per table.
+  - **RBAC staging:** RBAC's scratch tables are created before its build, so rows staged in them are counted too.
+  - **Scope of the rows-built figure:** it covers the derived tables only; the staging counts are listed separately.
+- **Oracle labels in the mixed phase:** every mixed-phase check is now compared with the oracle's answer for the state it ran on.
+  - **Labels:** with no write pending, the label is the loaded-state label; while a write's "do" is pending, it comes from `Oracle.with_changes`, a cheap overlay of the changed nodes.
+  - **Shortcut:** union-only rewrites are monotone, so a grant cannot turn an ALLOW into a DENY and a revoke cannot turn a DENY into an ALLOW. Those cases keep the loaded-state label without a search.
+  - **Recording:** `mixed.csv.gz` gains the columns `expected`, `result`, `correct` and `phase=pending_write`.
+  - **Before this change,** only the reads phase was compared.
+- **Stopping the run:** after each configuration, `config_problems` scans its raw files. A check that disagrees with the oracle, an operation with status `error`, or a failed `diff()` stops the run without marking the configuration finished. Timeouts, depth limits, skips and caps do not stop it.
+- **Analysis:** new `tables/verification.md`, which gives per configuration and strategy:
+  - checks run, checks compared and mismatches, for the reads and mixed phases
+  - the full-state verification status: `ok`, `skipped` (with the build time), `not built` (infeasible) or `n/a` for Strategy A
+- **Verified on the benchmark database** (scratch output, tiny counts):
+  - **M_cyclic with forced 20 s and 1 s caps:** both builds were cancelled and recorded. The closure had built 438,865 rows in 20.0 s (21,921 rows/s). RBAC had built 0 final rows in 1.0 s, with 84,851 membership rows staged. A then ran every phase.
+  - **S cyclic and S diamond_heavy with all strategies:** 970 mixed checks per strategy were compared, 481 of them with a write pending, and there were 0 mismatches.
+
+### Test results
+- New `tests/test_phase7.py`:
+  - the overlay oracle equals a rebuilt oracle (hypothesis)
+  - pending labels equal an oracle of the changed graph, including checks aimed at each write
+  - the `full` profile equals the approved plan
+  - `insert_counts` counts rolled-back and cancelled inserts
+  - the stop scan
+- `pytest`: **419 passed**.
+
 ## 2026-11-24 — Before Phase 7: tuning, scoped RBAC revoke, analysis, caps and resume
 
 The user approved Phase 6 and the following items.
@@ -66,7 +107,7 @@ The user approved Phase 6 and the following items.
 - **Analysis:** `analysis.py` regenerated `results/smoke/tables/` and `results/smoke/figures/`. For example, median check latency is 1.25–3.43 ms for A, 0.083–0.093 ms for B and 0.087–0.106 ms for C (`results/smoke/tables/checks.md`).
 
 ### Pending
-- Measure costs at M and L, and send the Phase 7 proposal: per-scale check counts, caps and estimated runtime.
+- Done on 2026-11-27: the costs were measured and the Phase 7 proposal was sent and approved (see the entry above).
 
 ## 2026-11-17 — Phase 6: generator and benchmark harness
 

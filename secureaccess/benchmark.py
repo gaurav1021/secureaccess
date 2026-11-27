@@ -12,6 +12,8 @@ Purpose: for every (scale, shape) configuration, on the benchmark database only:
                latency and rows touched (tuples and derived rows).
   4. mixed     read:write ratios (default 1000:1, 100:1, 10:1, 1:1); write slots
                alternate the do and undo of a pair, so reads run against the changed state.
+               Every check is compared with the oracle's answer for the state it ran on
+               (the loaded state, or the loaded state plus the pending "do").
   5. consistency  a reader checks a probe permission in a loop under READ COMMITTED or
                REPEATABLE READ while a writer revokes it; every check is recorded.
   6. plans     EXPLAIN (ANALYZE, BUFFERS) of representative operations, captured with
@@ -37,7 +39,11 @@ Known limitations:
 - Write pairs restore the current state, but each revoke-and-re-grant leaves a
   revoked history row; history grows by at most one row per such pair.
 - Lookup and expand results are recorded as result sizes; only checks are
-  compared with the oracle during the run.
+  compared with the oracle during the run (reads and mixed phases; the
+  consistency experiment records the observed answers, which are its result).
+- A derived-state build cancelled by its cap is rolled back; the rows it had
+  inserted are counted from pg_stat_all_tables.n_tup_ins, which includes rows of
+  aborted transactions.
 - The consistency experiment adds one probe user to the benchmark database.
 """
 
@@ -69,7 +75,7 @@ from secureaccess.oracle import Oracle, RelationTuple
 from secureaccess.oracle_loader import load_namespace
 from secureaccess.runcontrol import CapExceeded, Guard, Progress, TimeoutBudget
 from secureaccess.workload import (CheckOp, WriteOp, build_checks, build_expands, build_lookups,
-                                   build_writes)
+                                   build_writes, oracle_after, pending_label)
 
 STRATEGIES: dict[str, type] = {"rebac_cte": CteAdapter, "rebac_closure": ClosureAdapter, "rbac": RbacAdapter}
 DERIVED = {"rebac_closure", "rbac"}          # strategies with derived state built at load
@@ -99,15 +105,37 @@ class Profile:
     # diff() recomputes a strategy's whole derived state (about the cost of a rebuild); skip it
     # (recorded) for a strategy whose build took longer than this. None = always verify.
     verify_max_build_s: int | None = None
+    # Per (shape, strategy) build cap replacing build_time_cap_s, as {"cyclic:rebac_closure": 1800}.
+    # Used for builds that planning probes projected far above build_time_cap_s; the attempt is
+    # measured and recorded (rows built, rate, elapsed), the projection is not.
+    build_cap_overrides: dict = field(default_factory=dict)
     scale_overrides: dict = field(default_factory=dict)   # {"XL": {"checks": 2000, ...}}
+
+    def build_cap_s(self, shape: str, strategy: str) -> int | None:
+        return self.build_cap_overrides.get(f"{shape}:{strategy}", self.build_time_cap_s)
 
     def for_scale(self, scale: str) -> "Profile":
         return replace(self, **self.scale_overrides.get(scale, {}))
 
 
 PROFILES: dict[str, Profile] = {
-    # Section 6 methodology.
-    "full": Profile(checks=5000, warmup=500, reps=3, lookups=500, expands=500, writes_per_type=100, mixed_ops=2002),
+    # Section 6 methodology, with the Phase 7 caps approved by the user (PROGRESS.md, 2026-11-27).
+    # build_timeout_s is the load/verify statement timeout, so it is at least the build cap.
+    "full": Profile(checks=5000, warmup=500, reps=3, lookups=500, expands=500, writes_per_type=100, mixed_ops=2002,
+                    config_time_cap_s=3600, build_time_cap_s=1800, disk_cap_gb=10, build_timeout_s=3600,
+                    verify_max_build_s=1800,
+                    scale_overrides={
+                        "M": {"config_time_cap_s": 4 * 3600, "build_time_cap_s": 3600, "disk_cap_gb": 20},
+                        "L": {"lookups": 100, "expands": 100, "config_time_cap_s": 10 * 3600,
+                              "build_time_cap_s": 9000, "build_timeout_s": 9000, "disk_cap_gb": 40,
+                              "build_cap_overrides": {"cyclic:rebac_closure": 1800}},
+                        "XL": {"checks": 1000, "lookups": 50, "expands": 25, "writes_per_type": 25,
+                               "mixed_ops": 1002, "config_time_cap_s": 8 * 3600, "build_time_cap_s": 9000,
+                               "build_timeout_s": 9000, "disk_cap_gb": 60,
+                               "build_cap_overrides": {"deep_narrow:rebac_closure": 1800,
+                                                       "diamond_heavy:rebac_closure": 1800,
+                                                       "cyclic:rebac_closure": 1800, "cyclic:rbac": 1800}},
+                    }),
     # Same phases, small counts: for development of the harness itself.
     "smoke": Profile(checks=400, warmup=100, reps=1, lookups=40, expands=40, writes_per_type=5, mixed_ops=404,
                      consistency_seconds=0.5),
@@ -312,6 +340,22 @@ DERIVED_TABLES = {"rebac_closure": ["rebac_closure.closure"],
                   "rbac": ["rbac.role_permissions", "rbac.user_roles", "rbac.permissions", "rbac.roles"]}
 
 
+def insert_counts(conn: psycopg.Connection) -> dict[str, int]:
+    """pg_stat n_tup_ins of the derived tables and this session's temp (scratch) tables.
+    n_tup_ins also counts rows inserted by transactions that were later rolled back, so the
+    difference across a cancelled build measures how far it got. The forced flush makes this
+    backend's pending counters visible to the next statement."""
+    conn.execute("SELECT pg_stat_force_next_flush()")
+    rows = conn.execute(
+        """
+        -- derived tables of Strategies B and C, plus this session's scratch tables
+        SELECT CASE WHEN c.relnamespace = pg_my_temp_schema() THEN 'pg_temp' ELSE s.schemaname::text END
+               || '.' || s.relname::text, s.n_tup_ins::bigint
+          FROM pg_stat_all_tables AS s JOIN pg_class AS c ON c.oid = s.relid
+         WHERE s.schemaname IN ('rebac_closure', 'rbac') OR c.relnamespace = pg_my_temp_schema()""").fetchall()
+    return {str(name): int(n) for name, n in rows}
+
+
 def phase_load(cfg: Config, graph: Graph) -> None:
     log = CsvLog(cfg.raw / "load.csv", ["scale", "shape", "step", "seconds", "rows", "status", "detail"])
     try:
@@ -329,22 +373,37 @@ def phase_load(cfg: Config, graph: Graph) -> None:
             for name in ("rebac_closure", "rbac"):
                 if name not in cfg.strategies:
                     continue
-                limits = [v for v in (cfg.profile.build_time_cap_s, cfg.profile.build_timeout_s,
-                                      cfg.guard.remaining_s()) if v is not None]
+                cap = cfg.profile.build_cap_s(cfg.shape, name)
+                cap_kind = ("reduced cap (planning probe projected this build far above the standard cap)"
+                            if f"{cfg.shape}:{name}" in cfg.profile.build_cap_overrides else "standard cap")
+                limits = [v for v in (cap, cfg.profile.build_timeout_s, cfg.guard.remaining_s()) if v is not None]
+                if name == "rbac":
+                    conn.execute("SELECT rbac._scratch_reset()")   # scratch tables outlive a cancelled build
+                before = insert_counts(conn)
                 conn.execute(f"SET statement_timeout = '{int(min(limits))}s'")
                 out = timed(STRATEGIES[name](conn).rebuild)
-                deleted_inserted = out.result if out.status == "ok" else ("", "")
-                log.row(**cfg.tag, step=f"build_{name}", seconds=round(out.latency_ns / 1e9, 3),
-                        rows=deleted_inserted[1], status=out.status, detail=out.error)   # type: ignore[index]
                 if out.status == "ok":
+                    log.row(**cfg.tag, step=f"build_{name}", seconds=round(out.latency_ns / 1e9, 3),
+                            rows=out.result[1], status=out.status, detail="")   # type: ignore[index]
                     cfg.available.append(name)
                     cfg.build_seconds[name] = out.latency_ns / 1e9
                     continue
-                # Infeasible for this strategy: free its space, continue with the others.
+                # Infeasible for this strategy: measure how far the build got (its rows were
+                # rolled back), free its space, continue with the others.
+                conn.execute("SET statement_timeout = 0")
+                after = insert_counts(conn)
+                inserted = {k: after[k] - before.get(k, 0) for k in after if after[k] != before.get(k, 0)}
+                derived_rows = sum(v for k, v in inserted.items() if k in DERIVED_TABLES[name])
+                elapsed = out.latency_ns / 1e9
+                progress_detail = json.dumps({
+                    "elapsed_s": round(elapsed, 1), "cap_s": int(min(limits)), "cap_kind": cap_kind,
+                    "rows_built": derived_rows, "rows_per_s": round(derived_rows / elapsed, 1) if elapsed else None,
+                    "rows_inserted_by_table": inserted, "rolled_back": True, "error": out.error})
+                log.row(**cfg.tag, step=f"build_{name}", seconds=round(elapsed, 3), rows=derived_rows,
+                        status=out.status, detail=progress_detail)
                 reason = cfg.guard.reason or (f"build exceeded {int(min(limits))} s" if out.status == "timeout"
                                               else out.status)
-                cfg.record_infeasible("strategy", name, "build", reason, out.error)
-                conn.execute("SET statement_timeout = 0")
+                cfg.record_infeasible("strategy", name, "build", reason, progress_detail)
                 conn.execute(f"TRUNCATE {', '.join(DERIVED_TABLES[name])}")
                 cfg.guard.clear_disk()
                 cfg.guard.check()                     # a time cap ends the whole configuration
@@ -532,10 +591,24 @@ def phase_writes(cfg: Config, writes: list[WriteOp]) -> None:
         log.close()
 
 
-def phase_mixed(cfg: Config, checks: list[CheckOp], writes: list[WriteOp]) -> None:
+def phase_mixed(cfg: Config, checks: list[CheckOp], writes: list[WriteOp], oracle: Oracle) -> None:
+    """Every check is labelled with the oracle's answer for the state it ran on: the loaded
+    state, or the loaded state plus the pending write's "do" (labels computed outside the timed
+    call). `correct` compares the strategy's answer with that label."""
     log = CsvLog(cfg.raw / "mixed.csv.gz", ["scale", "shape", "strategy", "ratio", "seq", "kind", "op_type", "phase",
-                                         "latency_ns", "status", "error"])
+                                         "expected", "result", "correct", "latency_ns", "status", "error"])
     p = cfg.profile
+    views: dict[int, Oracle] = {}                      # id(write) -> oracle after its "do"
+
+    def label(w: WriteOp | None, c: CheckOp) -> bool:
+        if w is None:
+            return c.expected
+        if id(w) not in views:
+            views.clear()                              # one pending write at a time
+            views[id(w)] = oracle_after(oracle, w.do)
+        return pending_label(views[id(w)], w.do, c)
+
+    blank = {"expected": "", "result": "", "correct": ""}
     try:
         for r_index, ratio in enumerate(p.ratios):
             for name in rotated(cfg.available, r_index):
@@ -552,12 +625,12 @@ def phase_mixed(cfg: Config, checks: list[CheckOp], writes: list[WriteOp]) -> No
                                 out = _budgeted(cfg, ("mixed", name, str(ratio)), lambda: _apply(adapter, w.do))
                                 pending = w if out.status == "ok" else None
                                 log.row(**cfg.tag, strategy=name, ratio=ratio, seq=seq, kind="write",
-                                        op_type=w.kind, phase="do", latency_ns=out.latency_ns, status=out.status,
-                                        error=out.error)
+                                        op_type=w.kind, phase="do", **blank, latency_ns=out.latency_ns,
+                                        status=out.status, error=out.error)
                             else:
-                                out, label = _undo(adapter, conn, pending)
+                                out, undo_label = _undo(adapter, conn, pending)
                                 log.row(**cfg.tag, strategy=name, ratio=ratio, seq=seq, kind="write",
-                                        op_type=pending.kind, phase=label, latency_ns=out.latency_ns,
+                                        op_type=pending.kind, phase=undo_label, **blank, latency_ns=out.latency_ns,
                                         status=out.status, error=out.error)
                                 pending = None
                         else:
@@ -566,13 +639,17 @@ def phase_mixed(cfg: Config, checks: list[CheckOp], writes: list[WriteOp]) -> No
                             out = _budgeted(cfg, ("mixed", name, str(ratio)),
                                             lambda: timed(adapter.check, c.user_id, c.relation, c.object_type,
                                                           c.object_id))
+                            expected = label(pending, c)
                             log.row(**cfg.tag, strategy=name, ratio=ratio, seq=seq, kind="read", op_type="check",
-                                    phase="", latency_ns=out.latency_ns, status=out.status, error=out.error)
+                                    phase="pending_write" if pending is not None else "",
+                                    expected=expected, result="" if out.status != "ok" else out.result,
+                                    correct="" if out.status != "ok" else out.result == expected,
+                                    latency_ns=out.latency_ns, status=out.status, error=out.error)
                     if pending is not None:                    # restore state; recorded as tail
-                        out, label = _undo(adapter, conn, pending)
+                        out, undo_label = _undo(adapter, conn, pending)
                         log.row(**cfg.tag, strategy=name, ratio=ratio, seq=seq + 1, kind="write_tail",
-                                op_type=pending.kind, phase=label, latency_ns=out.latency_ns, status=out.status,
-                                error=out.error)
+                                op_type=pending.kind, phase=undo_label, **blank, latency_ns=out.latency_ns,
+                                status=out.status, error=out.error)
     finally:
         log.close()
 
@@ -723,13 +800,12 @@ def run_config(scale: str, shape: str, profile: Profile, strategies: list[str], 
         lookups = build_lookups(graph, profile.lookups, rng)
         expands = build_expands(graph, profile.expands, rng)
         writes = build_writes(graph, profile.writes_per_type, rng)
-        del oracle
         save_checks(cfg, checks)
         guard.check()
         # plans last: its session loads auto_explain, which no timed phase may run with.
         for label, phase in (("reads", lambda: phase_reads(cfg, checks, lookups, expands)),
                              ("writes", lambda: phase_writes(cfg, writes)),
-                             ("mixed", lambda: phase_mixed(cfg, checks, writes)),
+                             ("mixed", lambda: phase_mixed(cfg, checks, writes, oracle)),
                              ("consistency", lambda: phase_consistency(cfg, graph)),
                              ("plans", lambda: phase_plans(cfg, checks, lookups, expands, writes)),
                              ("verify", lambda: phase_verify(cfg) if profile.verify else None)):
@@ -745,6 +821,32 @@ def run_config(scale: str, shape: str, profile: Profile, strategies: list[str], 
         GUARD = None
     print(f"[{datetime.now():%H:%M:%S}] {tag}: {status}", flush=True)
     return status
+
+
+def config_problems(raw: Path) -> list[str]:
+    """Reasons to stop the run after a configuration: checks that disagree with their oracle
+    label, operations that ended in status "error", and a failed derived-state verification.
+    (Timeouts, depth-limit errors and caps are results, not problems.)"""
+    problems: list[str] = []
+    for name in ("reads.csv.gz", "mixed.csv.gz", "writes.csv.gz", "consistency.csv.gz"):
+        path = raw / name
+        if not path.exists():
+            continue
+        wrong = errors = 0
+        with gzip.open(path, "rt", newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                wrong += row.get("correct") == "False"
+                errors += row.get("status") == "error"
+        if wrong:
+            problems.append(f"{name}: {wrong} checks disagree with the oracle")
+        if errors:
+            problems.append(f"{name}: {errors} operations ended in status error")
+    verify = raw / "verify.csv"
+    if verify.exists():
+        with verify.open(newline="", encoding="utf-8") as f:
+            problems += [f"verify: {r['check']} FAILED ({r['detail']})" for r in csv.DictReader(f)
+                         if r["status"] == "FAILED"]
+    return problems
 
 
 def run(out: Path, profile_name: str, scales: list[str], shapes: list[str], strategies: list[str],
@@ -783,6 +885,9 @@ def run(out: Path, profile_name: str, scales: list[str], shapes: list[str], stra
                 print(f"[{datetime.now():%H:%M:%S}] {tag}: already {progress.configs[tag]['status']}, skipped", flush=True)
                 continue
             status = run_config(scale, shape, profile.for_scale(scale), strategies, out, base_seed)
+            problems = config_problems(out / "raw" / tag)
+            if problems:                # not marked finished: --resume re-runs it once fixed
+                raise SystemExit(f"{tag}: stopping the run: " + "; ".join(problems))
             progress.mark(tag, status)
     env["finished_at"] = datetime.now(UTC).isoformat()
     env["power_at_end"] = power_snapshot()

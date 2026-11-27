@@ -28,6 +28,12 @@ Known limitations:
 - move_document uses only single-parent documents, so one move restores it.
 - The oracle runs in memory over every tuple; building workloads for very
   large graphs takes time and memory.
+
+Labels while a write is pending: `pending_label` gives the oracle's answer for a
+check on the state after a write pair's "do" (used by the mixed workload, whose
+reads run between a do and its undo). Union-only rewrites are monotone, so a
+grant can only turn a DENY into an ALLOW and a revoke only the reverse; the other
+cases keep the loaded-state label without a search.
 """
 
 from __future__ import annotations
@@ -35,9 +41,10 @@ from __future__ import annotations
 import random
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from secureaccess.generator import Graph
-from secureaccess.oracle import Oracle
+from secureaccess.oracle import Oracle, RelationTuple
 
 CHECK_RELATIONS = ("viewer", "editor", "owner")
 CHECK_RELATION_WEIGHTS = (0.6, 0.25, 0.15)
@@ -180,3 +187,42 @@ def build_writes(graph: Graph, per_type: int, rng: random.Random) -> list[WriteO
         by_kind["move_document"].append(WriteOp("move_document", Mutation("move", ("document", d, new)),
                                                 Mutation("move", ("document", d, old))))
     return [by_kind[k][i] for i in range(per_type) for k in WRITE_TYPES]
+
+
+# --- oracle labels while a write is pending ------------------------------------------------
+
+ADDING = {"grant", "add_member"}          # mutations that only add edges
+REMOVING = {"revoke", "remove_member"}    # mutations that only remove edges
+
+
+def oracle_after(oracle: Oracle, m: Mutation) -> Oracle:
+    """The oracle's current state after applying mutation `m` (same semantics as the
+    strategies' grant/revoke/add_member/remove_member/move)."""
+    if m.method in ("grant", "revoke"):
+        key = tuple(m.args)
+    elif m.method in ("add_member", "remove_member"):
+        group_id, subject_type, subject_id, subject_relation = m.args
+        key = ("group", group_id, "member", subject_type, subject_id, subject_relation)
+    elif m.method == "move":
+        object_type, object_id, new_parent = m.args
+        node = (object_type, object_id, "parent")
+        target = (object_type, object_id, "parent", "folder", new_parent, None)
+        active = [(t.object_type, t.object_id, t.relation, t.subject_type, t.subject_id, t.subject_relation)
+                  for t in oracle._direct(node, None)]
+        removed = [k for k in active if k != target]
+        added = [] if target in active else [RelationTuple(*target, valid_from=datetime(2000, 1, 1, tzinfo=UTC))]
+        return oracle.with_changes(added=added, removed=removed)
+    else:
+        raise ValueError(f"unknown mutation {m.method!r}")
+    if m.method in ADDING:
+        return oracle.with_changes(added=[RelationTuple(*key, valid_from=datetime(2000, 1, 1, tzinfo=UTC))])  # type: ignore[arg-type]
+    return oracle.with_changes(removed=[key])  # type: ignore[list-item]
+
+
+def pending_label(view: Oracle, m: Mutation, c: CheckOp) -> bool:
+    """Oracle answer for check `c` once mutation `m` is applied; `view` = oracle_after(oracle, m)."""
+    if m.method in ADDING and c.expected:
+        return True                    # adding edges never removes access
+    if m.method in REMOVING and not c.expected:
+        return False                   # removing edges never grants access
+    return view.check(c.user_id, c.relation, c.object_type, c.object_id)

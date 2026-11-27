@@ -231,3 +231,20 @@ Settled after review. Do not change without asking. PROGRESS.md has the backgrou
 12. **Strategy C maintenance**, matching Strategy B's for fairness:
     - Grants insert incrementally.
     - Revocations examine only the candidate assignments: (groups reaching N) × users(M), and (object nodes reaching N with no group in between) × roles(M). Candidates are read from the stored state before the revoke and re-checked on the new graph.
+
+### 11.3 Phase 7: full benchmark run (user decisions, 2026-11-27)
+
+| | S | M | L | XL |
+|---|---|---|---|---|
+| Checks × repetitions | 5,000 × 3 | 5,000 × 3 | 5,000 × 3 | 1,000 × 3 |
+| Lookups / expands | 500 / 500 | 500 / 500 | 100 / 100 | 50 / 25 |
+| Write pairs per type | 100 | 100 | 100 | 25 |
+| Mixed operations per ratio | 2,002 | 2,002 | 2,002 | 1,002 |
+| Time cap per configuration | 1 h | 4 h | 10 h | 8 h |
+| Build time cap per strategy | 30 min | 1 h | 2.5 h | 2.5 h |
+| Disk cap | 10 GB | 20 GB | 40 GB | 60 GB |
+
+1. **Reduced build caps.** A build that planning probes projected far above its cap gets a 30-minute attempt: the closure at L cyclic, XL deep_narrow, XL diamond_heavy and XL cyclic, and RBAC at XL cyclic. The attempt is recorded as infeasible with the measured rows built, build rate and elapsed time. A projection is never recorded as a result.
+2. **Caps.** A run that exceeds a cap is recorded as infeasible. Timeouts (30 s per operation; the rest of an operation type is skipped after 20) and infeasible results are results, not reasons to stop.
+3. **Verification.** The full derived-state verification (`diff()`) runs only when the build took 30 minutes or less. Results and the report must say wherever it was skipped. Every benchmarked check, in the reads and mixed phases, is compared with its oracle label at every scale.
+4. **Run control.** Run S, M, L and XL in order, with `--resume` after a crash, and commit after each scale. Stop only for errors, oracle mismatches, or a crash that `--resume` can't recover from.

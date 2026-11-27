@@ -237,6 +237,50 @@ def tables_infeasible(infeasible: pd.DataFrame, out: Path) -> None:
        if not infeasible.empty else pd.DataFrame({"note": ["no cap was exceeded"]}))
 
 
+def _compared(df: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
+    """Per key: checks run, checks completed and compared with the oracle label, and mismatches."""
+    if df.empty or "correct" not in df:
+        return pd.DataFrame(columns=keys + ["run", "compared", "mismatches"])
+    d = df.assign(compared=df.correct.astype(str).isin(["True", "False"]),
+                  mismatch=df.correct.astype(str) == "False")
+    return (d.groupby(keys, observed=True)
+             .agg(run=("correct", "size"), compared=("compared", "sum"), mismatches=("mismatch", "sum"))
+             .reset_index())
+
+
+def tables_verification(reads: pd.DataFrame, mixed: pd.DataFrame, verify: pd.DataFrame,
+                        infeasible: pd.DataFrame, out: Path) -> None:
+    """Correctness evidence per configuration and strategy: oracle comparison of every completed
+    check (reads and mixed phases) and the derived-state verification (diff() against a full
+    recomputation), including where it was skipped or the strategy was infeasible."""
+    keys = ["scale", "shape", "strategy"]
+    r = _compared(reads[reads.op == "check"] if not reads.empty else reads, keys)
+    m = _compared(mixed[mixed.kind == "read"] if not mixed.empty else mixed, keys)
+    t = r.merge(m, on=keys, how="outer", suffixes=("_reads", "_mixed"))
+    status: dict[tuple[str, str, str], str] = {}
+    if not verify.empty:
+        for v in verify[verify.check.str.endswith("_diff_empty")].itertuples():
+            detail = "" if pd.isna(v.detail) else f" ({v.detail})"
+            status[(str(v.scale), str(v.shape), v.check.removesuffix("_diff_empty"))] = f"{v.status}{detail}"
+    if not infeasible.empty:
+        for i in infeasible[infeasible.scope == "strategy"].itertuples():
+            status.setdefault((str(i.scale), str(i.shape), str(i.strategy)), f"not built: {i.reason}")
+    t["full_state_verification"] = [
+        "n/a (no derived state)" if row.strategy == "rebac_cte"
+        else status.get((str(row.scale), str(row.shape), str(row.strategy)), "not run (configuration stopped)")
+        for row in t.itertuples()]
+    for (sc, sh, st), text in status.items():          # strategies that never ran a check
+        if not ((t["scale"].astype(str) == sc) & (t["shape"].astype(str) == sh) & (t["strategy"].astype(str) == st)).any():
+            t.loc[len(t)] = {"scale": sc, "shape": sh, "strategy": st, "full_state_verification": text}
+    write_table(out, "verification", "Correctness evidence", [
+        "compared: completed checks whose answer was compared with the oracle's label "
+        "(mixed phase: the label for the state the check ran on, including a pending write).",
+        "mismatches: compared checks whose answer differed from the oracle's.",
+        "full_state_verification: diff() of the stored derived state against a full recomputation, "
+        "after all phases; skipped where the build took longer than the profile's verify_max_build_s.",
+    ], t)
+
+
 def tables_load(load: pd.DataFrame, out: Path) -> None:
     steps = load[~load.step.str.startswith("power")][["scale", "shape", "step", "seconds", "rows", "status", "detail"]]
     write_table(out, "load", "Load and build steps", [], steps)
@@ -350,7 +394,9 @@ def analyze(results: Path) -> list[Path]:
     storage, expressiveness = load_all(results, "storage"), load_all(results, "expressiveness")
     load = load_all(results, "load")
     table_environment(results, tables)
-    tables_infeasible(load_all(results, "infeasible"), tables)
+    infeasible = load_all(results, "infeasible")
+    tables_infeasible(infeasible, tables)
+    tables_verification(reads, mixed, load_all(results, "verify"), infeasible, tables)
     if not load.empty:
         tables_load(load, tables)
     if not reads.empty:
