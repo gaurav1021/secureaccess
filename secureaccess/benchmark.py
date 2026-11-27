@@ -96,6 +96,9 @@ class Profile:
     build_time_cap_s: int | None = None
     disk_cap_gb: float | None = None
     timeout_skip_after: int | None = 20          # per (phase, strategy, operation): see TimeoutBudget
+    # diff() recomputes a strategy's whole derived state (about the cost of a rebuild); skip it
+    # (recorded) for a strategy whose build took longer than this. None = always verify.
+    verify_max_build_s: int | None = None
     scale_overrides: dict = field(default_factory=dict)   # {"XL": {"checks": 2000, ...}}
 
     def for_scale(self, scale: str) -> "Profile":
@@ -286,6 +289,7 @@ class Config:
     budget: TimeoutBudget
     available: list[str] = field(default_factory=list)
     infeasible: list[dict[str, object]] = field(default_factory=list)
+    build_seconds: dict[str, float] = field(default_factory=dict)
 
     @property
     def tag(self) -> dict[str, str]:
@@ -334,6 +338,7 @@ def phase_load(cfg: Config, graph: Graph) -> None:
                         rows=deleted_inserted[1], status=out.status, detail=out.error)   # type: ignore[index]
                 if out.status == "ok":
                     cfg.available.append(name)
+                    cfg.build_seconds[name] = out.latency_ns / 1e9
                     continue
                 # Infeasible for this strategy: free its space, continue with the others.
                 reason = cfg.guard.reason or (f"build exceeded {int(min(limits))} s" if out.status == "timeout"
@@ -675,6 +680,11 @@ def phase_verify(cfg: Config) -> None:
             for name in ("rebac_closure", "rbac"):
                 if name in cfg.available:
                     cfg.guard.check()
+                    limit = cfg.profile.verify_max_build_s
+                    if limit is not None and cfg.build_seconds.get(name, 0.0) > limit:
+                        log.row(**cfg.tag, check=f"{name}_diff_empty", status="skipped",
+                                detail=f"build took {cfg.build_seconds[name]:.0f} s > {limit} s; diff() costs about a rebuild")
+                        continue
                     out = timed(STRATEGIES[name](conn).diff)
                     ok = out.status == "ok" and out.result == []
                     log.row(**cfg.tag, check=f"{name}_diff_empty", status="ok" if ok else "FAILED",
