@@ -1,0 +1,57 @@
+-- rbac check_deny: status=ok 
+
+duration: 0.011 ms  plan:
+Query Text: NOT EXISTS (SELECT 1
+                     FROM public.namespace_relations AS nr
+                    WHERE nr.object_type = p_object_type
+                      AND nr.relation = p_relation)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.011..0.011 rows=1.00 loops=1)
+  Buffers: shared hit=2
+  InitPlan 1
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.010..0.010 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'folder'::text) AND (relation = 'viewer'::text))
+          Heap Fetches: 1
+          Index Searches: 1
+          Buffers: shared hit=2
+
+duration: 0.141 ms  plan:
+Query Text: SELECT rbac._require_relation(p_object_type, p_permission)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.140..0.140 rows=1.00 loops=1)
+  Buffers: shared hit=2
+
+duration: 0.052 ms  plan:
+Query Text: EXISTS (SELECT 1
+                     FROM rbac.permissions AS p
+                     JOIN rbac.role_permissions AS rp ON rp.permission_id = p.permission_id
+                     JOIN rbac.user_roles AS ur ON ur.role_id = rp.role_id
+                    WHERE p.object_type = p_object_type
+                      AND p.object_id = p_object_id
+                      AND p.action = p_permission
+                      AND ur.user_id = p_user_id)
+Result  (cost=5.51..5.52 rows=1 width=1) (actual time=0.051..0.051 rows=1.00 loops=1)
+  Buffers: shared hit=18
+  InitPlan 1
+    ->  Nested Loop  (cost=0.83..5.51 rows=1 width=0) (actual time=0.050..0.051 rows=0.00 loops=1)
+          Buffers: shared hit=18
+          ->  Nested Loop  (cost=0.55..4.01 rows=5 width=8) (actual time=0.029..0.040 rows=4.00 loops=1)
+                Buffers: shared hit=10
+                ->  Index Scan using permissions_object_uq on permissions p  (cost=0.27..2.50 rows=1 width=8) (actual time=0.012..0.012 rows=1.00 loops=1)
+                      Index Cond: ((object_type = 'folder'::text) AND (object_id = '213'::bigint) AND (action = 'viewer'::text))
+                      Index Searches: 1
+                      Buffers: shared hit=3
+                ->  Index Only Scan using role_permissions_permission_ix on role_permissions rp  (cost=0.28..1.47 rows=5 width=16) (actual time=0.016..0.026 rows=4.00 loops=1)
+                      Index Cond: (permission_id = p.permission_id)
+                      Heap Fetches: 4
+                      Index Searches: 1
+                      Buffers: shared hit=7
+          ->  Index Only Scan using user_roles_pk on user_roles ur  (cost=0.28..0.30 rows=1 width=8) (actual time=0.002..0.002 rows=0.00 loops=4)
+                Index Cond: ((user_id = '85'::bigint) AND (role_id = rp.role_id))
+                Heap Fetches: 0
+                Index Searches: 4
+                Buffers: shared hit=8
+
+duration: 0.547 ms  plan:
+Query Text: SELECT rbac.check($1, $2, $3, $4)
+Query Parameters: $1 = '85', $2 = 'viewer', $3 = 'folder', $4 = '213'
+Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.545..0.545 rows=1.00 loops=1)
+  Buffers: shared hit=46

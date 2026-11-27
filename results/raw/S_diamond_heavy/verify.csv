@@ -1,0 +1,4 @@
+scale,shape,check,status,detail
+S,diamond_heavy,rebac_closure_diff_empty,ok,
+S,diamond_heavy,rbac_diff_empty,ok,
+S,diamond_heavy,power_after,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 3, ""battery_percent"": 94, ""free_commit_gb"": 52.7, ""free_ram_gb"": 15.54}"

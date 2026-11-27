@@ -1,0 +1,42 @@
+-- rebac_closure check_deny: status=ok 
+
+duration: 0.014 ms  plan:
+Query Text: NOT EXISTS (SELECT 1
+                     FROM public.namespace_relations AS nr
+                    WHERE nr.object_type = p_object_type
+                      AND nr.relation = p_relation)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.013..0.013 rows=1.00 loops=1)
+  Buffers: shared hit=2
+  InitPlan 1
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.012..0.013 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'folder'::text) AND (relation = 'viewer'::text))
+          Heap Fetches: 1
+          Index Searches: 1
+          Buffers: shared hit=2
+
+duration: 0.165 ms  plan:
+Query Text: SELECT rebac_closure._require_relation(p_object_type, p_permission)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.164..0.164 rows=1.00 loops=1)
+  Buffers: shared hit=2
+
+duration: 0.026 ms  plan:
+Query Text: EXISTS (SELECT 1
+                     FROM rebac_closure.closure AS c
+                    WHERE c.user_id = p_user_id
+                      AND c.permission = p_permission
+                      AND c.object_type = p_object_type
+                      AND c.object_id = p_object_id)
+Result  (cost=2.63..2.64 rows=1 width=1) (actual time=0.026..0.026 rows=1.00 loops=1)
+  Buffers: shared hit=3
+  InitPlan 1
+    ->  Index Only Scan using closure_object_ix on closure c  (cost=0.41..2.63 rows=1 width=0) (actual time=0.025..0.025 rows=0.00 loops=1)
+          Index Cond: ((object_type = 'folder'::text) AND (object_id = '213'::bigint) AND (permission = 'viewer'::text) AND (user_id = '85'::bigint))
+          Heap Fetches: 0
+          Index Searches: 1
+          Buffers: shared hit=3
+
+duration: 0.320 ms  plan:
+Query Text: SELECT rebac_closure.check($1, $2, $3, $4)
+Query Parameters: $1 = '85', $2 = 'viewer', $3 = 'folder', $4 = '213'
+Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.318..0.318 rows=1.00 loops=1)
+  Buffers: shared hit=5
