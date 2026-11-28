@@ -1,0 +1,4 @@
+scale,shape,check,status,detail
+XL,shallow_wide,rebac_closure_diff_empty,skipped,build took 2167 s > 1800 s; diff() costs about a rebuild
+XL,shallow_wide,rbac_diff_empty,ok,
+XL,shallow_wide,power_after,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 22, ""battery_percent"": 100, ""free_commit_gb"": 51.73, ""free_ram_gb"": 6.77}"

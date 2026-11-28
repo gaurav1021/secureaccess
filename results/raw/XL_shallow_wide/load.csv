@@ -1,0 +1,6 @@
+scale,shape,step,seconds,rows,status,detail
+XL,shallow_wide,power_before,,,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 1, ""battery_percent"": 100, ""free_commit_gb"": 51.93, ""free_ram_gb"": 6.98}"
+XL,shallow_wide,copy_load,66.454,964372,ok,entities=545952 seed=2445948074
+XL,shallow_wide,build_rebac_closure,2166.676,36053475,ok,
+XL,shallow_wide,build_rbac,179.698,2653864,ok,
+XL,shallow_wide,vacuum_analyze,23.815,,ok,

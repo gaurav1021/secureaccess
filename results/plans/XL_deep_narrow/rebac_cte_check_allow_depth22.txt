@@ -1,0 +1,162 @@
+-- rebac_cte check_allow_depth22: status=ok 
+
+duration: 0.048 ms  plan:
+Query Text: NOT EXISTS (SELECT 1
+                     FROM public.namespace_relations AS nr
+                    WHERE nr.object_type = p_object_type
+                      AND nr.relation = p_relation)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.046..0.046 rows=1.00 loops=1)
+  Buffers: shared hit=2
+  InitPlan 1
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.045..0.045 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'document'::text) AND (relation = 'viewer'::text))
+          Heap Fetches: 1
+          Index Searches: 1
+          Buffers: shared hit=2
+
+duration: 0.902 ms  plan:
+Query Text: SELECT rebac_cte._require_relation(p_object_type, p_permission)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.901..0.902 rows=1.00 loops=1)
+  Buffers: shared hit=121
+
+duration: 2.921 ms  plan:
+Query Text: WITH reach AS MATERIALIZED (
+        SELECT r.node_type, r.node_id, r.node_rel, r.depth
+          FROM rebac_cte._reach(p_object_type, p_object_id, p_permission, p_at, v_max) AS r
+    )
+    SELECT CASE
+             WHEN EXISTS (SELECT 1 FROM reach AS u
+                           WHERE u.node_type = 'user' AND u.node_id = p_user_id AND u.node_rel IS NULL)
+               THEN 'allow'
+             -- truncated: a frontier node (min depth = limit) has a cost-1 edge to something unseen
+             WHEN EXISTS (SELECT 1
+                            FROM reach AS f
+                            CROSS JOIN LATERAL rebac_cte._edges(f.node_type, f.node_id, f.node_rel, p_at) AS e
+                           WHERE f.depth = v_max
+                             AND f.node_rel IS NOT NULL
+                             AND e.cost = 1
+                             AND NOT EXISTS (SELECT 1 FROM reach AS x
+                                              WHERE x.node_type = e.next_type
+                                                AND x.node_id = e.next_id
+                                                AND x.node_rel IS NOT DISTINCT FROM e.next_rel))
+               THEN 'truncated'
+             ELSE 'deny'
+           END
+Result  (cost=1516.91..1516.92 rows=1 width=32) (actual time=2.916..2.920 rows=1.00 loops=1)
+  Buffers: shared hit=929
+  CTE reach
+    ->  HashAggregate  (cost=1495.80..1496.81 rows=101 width=76) (actual time=2.812..2.850 rows=502.00 loops=1)
+          Group Key: walk.node_type, walk.node_id, walk.node_rel
+          Batches: 1  Memory Usage: 145kB
+          Buffers: shared hit=929
+          CTE walk
+            ->  Recursive Union  (cost=0.00..1492.77 rows=101 width=76) (actual time=0.002..2.408 rows=1303.00 loops=1)
+                  Storage: Memory  Maximum Storage: 48kB
+                  Buffers: shared hit=929
+                  ->  Result  (cost=0.00..0.01 rows=1 width=76) (actual time=0.000..0.001 rows=1.00 loops=1)
+                  ->  Nested Loop  (cost=0.57..149.18 rows=10 width=50) (actual time=0.017..0.092 rows=56.61 loops=23)
+                        Buffers: shared hit=929
+                        ->  WorkTable Scan on walk w  (cost=0.00..0.20 rows=10 width=76) (actual time=0.000..0.002 rows=4.83 loops=23)
+                              Filter: (node_rel IS NOT NULL)
+                              Rows Removed by Filter: 52
+                        ->  Append  (cost=0.57..14.87 rows=3 width=50) (actual time=0.011..0.018 rows=11.73 loops=111)
+                              Buffers: shared hit=929
+                              ->  Subquery Scan on "*SELECT* 1"  (cost=0.57..5.04 rows=1 width=24) (actual time=0.011..0.013 rows=11.28 loops=111)
+                                    Filter: ((w.depth + "*SELECT* 1"."?column?") <= 32)
+                                    Buffers: shared hit=567
+                                    ->  Nested Loop  (cost=0.57..5.03 rows=1 width=24) (actual time=0.010..0.012 rows=11.28 loops=111)
+                                          Buffers: shared hit=567
+                                          ->  Index Only Scan using nw_uq on namespace_rewrites w_1  (cost=0.15..2.37 rows=1 width=64) (actual time=0.001..0.002 rows=1.00 loops=111)
+                                                Index Cond: ((object_type = w.node_type) AND (relation = w.node_rel) AND (rewrite_kind = 'this'::text))
+                                                Heap Fetches: 111
+                                                Index Searches: 111
+                                                Buffers: shared hit=222
+                                          ->  Index Only Scan using rt_active_uq on relationship_tuples t  (cost=0.42..2.65 rows=1 width=33) (actual time=0.009..0.010 rows=11.28 loops=111)
+                                                Index Cond: ((object_type = w.node_type) AND (object_id = w.node_id) AND (relation = w.node_rel))
+                                                Filter: ((subject_relation IS NOT NULL) OR (subject_type = 'user'::text))
+                                                Heap Fetches: 11
+                                                Index Searches: 111
+                                                Buffers: shared hit=345
+                              ->  Subquery Scan on "*SELECT* 2"  (cost=0.15..2.39 rows=1 width=76) (actual time=0.001..0.001 rows=0.31 loops=111)
+                                    Filter: ((w.depth + "*SELECT* 2"."?column?") <= 32)
+                                    Buffers: shared hit=145
+                                    ->  Index Only Scan using nw_uq on namespace_rewrites w_2  (cost=0.15..2.37 rows=1 width=76) (actual time=0.001..0.001 rows=0.31 loops=111)
+                                          Index Cond: ((object_type = w.node_type) AND (relation = w.node_rel) AND (rewrite_kind = 'computed_userset'::text))
+                                          Heap Fetches: 34
+                                          Index Searches: 111
+                                          Buffers: shared hit=145
+                              ->  Subquery Scan on "*SELECT* 3"  (cost=0.72..7.42 rows=1 width=49) (actual time=0.003..0.003 rows=0.14 loops=111)
+                                    Filter: ((w.depth + "*SELECT* 3"."?column?") <= 32)
+                                    Buffers: shared hit=217
+                                    ->  Nested Loop  (cost=0.72..7.41 rows=1 width=49) (actual time=0.003..0.003 rows=0.14 loops=111)
+                                          Buffers: shared hit=217
+                                          ->  Nested Loop  (cost=0.57..5.03 rows=1 width=45) (actual time=0.002..0.002 rows=0.14 loops=111)
+                                                Buffers: shared hit=185
+                                                ->  Index Only Scan using nw_uq on namespace_rewrites w_3  (cost=0.15..2.37 rows=1 width=96) (actual time=0.001..0.001 rows=0.15 loops=111)
+                                                      Index Cond: ((object_type = w.node_type) AND (relation = w.node_rel) AND (rewrite_kind = 'tuple_to_userset'::text))
+                                                      Heap Fetches: 17
+                                                      Index Searches: 111
+                                                      Buffers: shared hit=128
+                                                ->  Index Only Scan using rt_active_uq on relationship_tuples t_1  (cost=0.42..2.65 rows=1 width=26) (actual time=0.008..0.008 rows=0.94 loops=17)
+                                                      Index Cond: ((object_type = w.node_type) AND (object_id = w.node_id) AND (relation = w_3.tupleset_relation) AND (subject_relation IS NULL))
+                                                      Heap Fetches: 0
+                                                      Index Searches: 17
+                                                      Buffers: shared hit=57
+                                          ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=64) (actual time=0.001..0.001 rows=1.00 loops=16)
+                                                Index Cond: ((object_type = t_1.subject_type) AND (relation = w_3.ttu_relation))
+                                                Heap Fetches: 16
+                                                Index Searches: 16
+                                                Buffers: shared hit=32
+          ->  CTE Scan on walk  (cost=0.00..2.02 rows=101 width=76) (actual time=0.003..2.563 rows=1303.00 loops=1)
+                Storage: Memory  Maximum Storage: 78kB
+                Buffers: shared hit=929
+  InitPlan 3
+    ->  CTE Scan on reach u  (cost=0.00..2.53 rows=1 width=0) (actual time=2.916..2.916 rows=1.00 loops=1)
+          Filter: ((node_rel IS NULL) AND (node_type = 'user'::text) AND (node_id = '25303'::bigint))
+          Rows Removed by Filter: 501
+          Storage: Memory  Maximum Storage: 40kB
+          Buffers: shared hit=929
+  InitPlan 4
+    ->  Nested Loop  (cost=12.50..17.57 rows=1 width=0) (never executed)
+          ->  CTE Scan on reach f  (cost=0.00..2.27 rows=1 width=72) (never executed)
+                Filter: ((node_rel IS NOT NULL) AND (depth = 32))
+                Storage: Memory  Maximum Storage: 40kB
+          ->  Hash Right Anti Join  (cost=12.50..15.29 rows=1 width=0) (never executed)
+                Hash Cond: ((x.node_type = "*SELECT* 1_1".subject_type) AND (x.node_id = "*SELECT* 1_1".subject_id))
+                Join Filter: (NOT (x.node_rel IS DISTINCT FROM "*SELECT* 1_1".subject_relation))
+                ->  CTE Scan on reach x  (cost=0.00..2.02 rows=101 width=72) (never executed)
+                      Storage: Memory  Maximum Storage: 40kB
+                ->  Hash  (cost=12.47..12.47 rows=2 width=32) (never executed)
+                      ->  Append  (cost=0.57..12.47 rows=2 width=32) (never executed)
+                            ->  Subquery Scan on "*SELECT* 1_1"  (cost=0.57..5.04 rows=1 width=20) (never executed)
+                                  ->  Nested Loop  (cost=0.57..5.03 rows=1 width=24) (never executed)
+                                        ->  Index Only Scan using nw_uq on namespace_rewrites w_4  (cost=0.15..2.37 rows=1 width=64) (never executed)
+                                              Index Cond: ((object_type = f.node_type) AND (relation = f.node_rel) AND (rewrite_kind = 'this'::text))
+                                              Heap Fetches: 0
+                                              Index Searches: 0
+                                        ->  Index Only Scan using rt_active_uq on relationship_tuples t_2  (cost=0.42..2.65 rows=1 width=33) (never executed)
+                                              Index Cond: ((object_type = f.node_type) AND (object_id = f.node_id) AND (relation = f.node_rel))
+                                              Filter: ((subject_relation IS NOT NULL) OR (subject_type = 'user'::text))
+                                              Heap Fetches: 0
+                                              Index Searches: 0
+                            ->  Subquery Scan on "*SELECT* 3_1"  (cost=0.72..7.42 rows=1 width=45) (never executed)
+                                  ->  Nested Loop  (cost=0.72..7.41 rows=1 width=49) (never executed)
+                                        ->  Nested Loop  (cost=0.57..5.03 rows=1 width=45) (never executed)
+                                              ->  Index Only Scan using nw_uq on namespace_rewrites w_5  (cost=0.15..2.37 rows=1 width=96) (never executed)
+                                                    Index Cond: ((object_type = f.node_type) AND (relation = f.node_rel) AND (rewrite_kind = 'tuple_to_userset'::text))
+                                                    Heap Fetches: 0
+                                                    Index Searches: 0
+                                              ->  Index Only Scan using rt_active_uq on relationship_tuples t_3  (cost=0.42..2.65 rows=1 width=26) (never executed)
+                                                    Index Cond: ((object_type = f.node_type) AND (object_id = f.node_id) AND (relation = w_5.tupleset_relation) AND (subject_relation IS NULL))
+                                                    Heap Fetches: 0
+                                                    Index Searches: 0
+                                        ->  Index Only Scan using namespace_relations_pk on namespace_relations nr_1  (cost=0.15..2.37 rows=1 width=64) (never executed)
+                                              Index Cond: ((object_type = t_3.subject_type) AND (relation = w_5.ttu_relation))
+                                              Heap Fetches: 0
+                                              Index Searches: 0
+
+duration: 7.638 ms  plan:
+Query Text: SELECT rebac_cte.check($1, $2, $3, $4)
+Query Parameters: $1 = '25303', $2 = 'viewer', $3 = 'document', $4 = '365706'
+Result  (cost=0.00..0.26 rows=1 width=1) (actual time=7.635..7.635 rows=1.00 loops=1)
+  Buffers: shared hit=1752

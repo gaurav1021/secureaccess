@@ -1,0 +1,2 @@
+scale,shape,scope,strategy,phase,reason,elapsed_s,max_db_bytes,detail
+XL,diamond_heavy,strategy,rebac_closure,build,build exceeded 1800 s,1857.6,6959814335,"{""elapsed_s"": 1800.0, ""cap_s"": 1800, ""cap_kind"": ""reduced cap (planning probe projected this build far above the standard cap)"", ""rows_built"": 30925746, ""rows_per_s"": 17180.8, ""rows_inserted_by_table"": {""rebac_closure.closure"": 30925746}, ""rolled_back"": true, ""error"": ""canceling statement due to statement timeout""}"

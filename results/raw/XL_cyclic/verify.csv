@@ -1,0 +1,2 @@
+scale,shape,check,status,detail
+XL,cyclic,power_after,ok,"{""on_ac"": false, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 16, ""battery_percent"": 67, ""free_commit_gb"": 51.83, ""free_ram_gb"": 16.47}"

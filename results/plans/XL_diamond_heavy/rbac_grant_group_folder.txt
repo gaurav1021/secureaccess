@@ -1,0 +1,458 @@
+-- rbac grant_group_folder: status=ok 
+
+duration: 0.005 ms  plan:
+Query Text: SELECT pg_advisory_xact_lock(7262330180120473136)
+Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.003..0.003 rows=1.00 loops=1)
+
+duration: 0.133 ms  plan:
+Query Text: SELECT rbac._begin_write()
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.133..0.133 rows=1.00 loops=1)
+  Buffers: shared hit=22
+
+duration: 0.054 ms  plan:
+Query Text: SELECT 1 FROM ONLY "public"."entities" x WHERE "entity_type" OPERATOR(pg_catalog.=) $1 AND "entity_id" OPERATOR(pg_catalog.=) $2 FOR KEY SHARE OF x
+Query Parameters: $1 = 'folder', $2 = '175275'
+LockRows  (cost=0.42..2.65 rows=1 width=10) (actual time=0.052..0.052 rows=1.00 loops=1)
+  Buffers: shared hit=6
+  ->  Index Scan using entities_id_uq on entities x  (cost=0.42..2.64 rows=1 width=10) (actual time=0.024..0.024 rows=1.00 loops=1)
+        Index Cond: (entity_id = '175275'::bigint)
+        Filter: (entity_type = 'folder'::text)
+        Index Searches: 1
+        Buffers: shared hit=4
+
+duration: 0.017 ms  plan:
+Query Text: SELECT 1 FROM ONLY "public"."entities" x WHERE "entity_type" OPERATOR(pg_catalog.=) $1 AND "entity_id" OPERATOR(pg_catalog.=) $2 FOR KEY SHARE OF x
+Query Parameters: $1 = 'group', $2 = '163512'
+LockRows  (cost=0.42..2.65 rows=1 width=10) (actual time=0.014..0.015 rows=1.00 loops=1)
+  Buffers: shared hit=6
+  ->  Index Scan using entities_id_uq on entities x  (cost=0.42..2.64 rows=1 width=10) (actual time=0.012..0.012 rows=1.00 loops=1)
+        Index Cond: (entity_id = '163512'::bigint)
+        Filter: (entity_type = 'group'::text)
+        Index Searches: 1
+        Buffers: shared hit=4
+
+duration: 0.007 ms  plan:
+Query Text: SELECT 1 FROM ONLY "public"."namespace_relations" x WHERE "object_type" OPERATOR(pg_catalog.=) $1 AND "relation" OPERATOR(pg_catalog.=) $2 FOR KEY SHARE OF x
+Query Parameters: $1 = 'folder', $2 = 'viewer'
+LockRows  (cost=0.15..2.38 rows=1 width=10) (actual time=0.006..0.007 rows=1.00 loops=1)
+  Buffers: shared hit=3
+  ->  Index Scan using namespace_relations_pk on namespace_relations x  (cost=0.15..2.37 rows=1 width=10) (actual time=0.004..0.004 rows=1.00 loops=1)
+        Index Cond: ((object_type = 'folder'::text) AND (relation = 'viewer'::text))
+        Index Searches: 1
+        Buffers: shared hit=2
+
+duration: 0.003 ms  plan:
+Query Text: SELECT 1 FROM ONLY "public"."namespace_relations" x WHERE "object_type" OPERATOR(pg_catalog.=) $1 AND "relation" OPERATOR(pg_catalog.=) $2 FOR KEY SHARE OF x
+Query Parameters: $1 = 'group', $2 = 'member'
+LockRows  (cost=0.15..2.38 rows=1 width=10) (actual time=0.003..0.003 rows=1.00 loops=1)
+  Buffers: shared hit=3
+  ->  Index Scan using namespace_relations_pk on namespace_relations x  (cost=0.15..2.37 rows=1 width=10) (actual time=0.002..0.002 rows=1.00 loops=1)
+        Index Cond: ((object_type = 'group'::text) AND (relation = 'member'::text))
+        Index Searches: 1
+        Buffers: shared hit=2
+
+duration: 0.954 ms  plan:
+Query Text: INSERT INTO public.relationship_tuples
+        (object_type, object_id, relation, subject_type, subject_id, subject_relation)
+    VALUES (p_object_type, p_object_id, p_relation, p_subject_type, p_subject_id, p_subject_relation)
+    ON CONFLICT (object_type, object_id, relation, subject_type, subject_id, subject_relation)
+        WHERE valid_to IS NULL
+    DO NOTHING
+Insert on relationship_tuples  (cost=0.00..0.01 rows=0 width=0) (actual time=0.301..0.301 rows=0.00 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: rt_active_uq
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=38
+  ->  Result  (cost=0.00..0.01 rows=1 width=168) (actual time=0.031..0.032 rows=1.00 loops=1)
+        Buffers: shared hit=12
+
+duration: 0.263 ms  plan:
+Query Text: INSERT INTO rbac.roles (role_kind, source_id)
+        SELECT DISTINCT 'group', a.node_id
+          FROM rbac._ancestors(v_edge.from_type, v_edge.from_id, v_edge.from_rel) AS a
+         WHERE a.node_type = 'group'
+        ON CONFLICT DO NOTHING
+Insert on roles  (cost=1825.08..1825.09 rows=0 width=0) (actual time=0.261..0.262 rows=0.00 loops=1)
+  Conflict Resolution: NOTHING
+  Tuples Inserted: 0
+  Conflicting Tuples: 0
+  Buffers: shared hit=155
+  ->  Subquery Scan on "*SELECT*"  (cost=1825.08..1825.09 rows=2 width=48) (actual time=0.261..0.262 rows=0.00 loops=1)
+        Buffers: shared hit=155
+        ->  Unique  (cost=1825.08..1825.09 rows=2 width=40) (actual time=0.261..0.262 rows=0.00 loops=1)
+              Buffers: shared hit=155
+              ->  Sort  (cost=1825.08..1825.08 rows=2 width=40) (actual time=0.261..0.261 rows=0.00 loops=1)
+                    Sort Key: a.node_id
+                    Sort Method: quicksort  Memory: 25kB
+                    Buffers: shared hit=155
+                    ->  Subquery Scan on a  (cost=1818.27..1825.07 rows=2 width=40) (actual time=0.248..0.249 rows=0.00 loops=1)
+                          Buffers: shared hit=152
+                          ->  CTE Scan on anc  (cost=1818.27..1825.05 rows=2 width=72) (actual time=0.248..0.249 rows=0.00 loops=1)
+                                Filter: (node_type = 'group'::text)
+                                Rows Removed by Filter: 14
+                                Storage: Memory  Maximum Storage: 17kB
+                                Buffers: shared hit=152
+                                CTE anc
+                                  ->  Recursive Union  (cost=0.00..1818.27 rows=301 width=72) (actual time=0.002..0.246 rows=14.00 loops=1)
+                                        Storage: Memory  Maximum Storage: 33kB
+                                        Buffers: shared hit=152
+                                        ->  Result  (cost=0.00..0.01 rows=1 width=72) (actual time=0.000..0.001 rows=1.00 loops=1)
+                                        ->  Nested Loop  (cost=0.57..181.53 rows=30 width=46) (actual time=0.101..0.120 rows=6.50 loops=2)
+                                              Buffers: shared hit=152
+                                              ->  WorkTable Scan on anc a_1  (cost=0.00..0.20 rows=10 width=72) (actual time=0.000..0.000 rows=7.00 loops=2)
+                                              ->  Append  (cost=0.57..18.10 rows=3 width=47) (actual time=0.014..0.017 rows=0.93 loops=14)
+                                                    Buffers: shared hit=152
+                                                    ->  Nested Loop  (cost=0.57..7.19 rows=1 width=21) (actual time=0.008..0.008 rows=0.00 loops=14)
+                                                          Buffers: shared hit=55
+                                                          ->  Index Scan using rt_active_reverse_ix on relationship_tuples t  (cost=0.42..4.81 rows=1 width=21) (actual time=0.008..0.008 rows=0.00 loops=14)
+                                                                Index Cond: ((subject_type = a_1.node_type) AND (subject_id = a_1.node_id))
+                                                                Filter: (((a_1.node_rel IS NULL) AND (subject_relation IS NULL) AND (a_1.node_type = 'user'::text)) OR (subject_relation = a_1.node_rel))
+                                                                Rows Removed by Filter: 1
+                                                                Index Searches: 14
+                                                                Buffers: shared hit=55
+                                                          ->  Index Only Scan using nw_uq on namespace_rewrites w  (cost=0.15..2.37 rows=1 width=64) (never executed)
+                                                                Index Cond: ((object_type = t.object_type) AND (relation = t.relation) AND (rewrite_kind = 'this'::text))
+                                                                Heap Fetches: 0
+                                                                Index Searches: 0
+                                                    ->  Index Only Scan using nw_uq on namespace_rewrites w_1  (cost=0.15..2.38 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=14)
+                                                          Index Cond: ((object_type = a_1.node_type) AND (rewrite_kind = 'computed_userset'::text) AND (computed_relation = a_1.node_rel))
+                                                          Heap Fetches: 0
+                                                          Index Searches: 14
+                                                          Buffers: shared hit=16
+                                                    ->  Nested Loop  (cost=0.57..8.52 rows=1 width=47) (actual time=0.003..0.005 rows=0.93 loops=14)
+                                                          Buffers: shared hit=81
+                                                          ->  Index Scan using rt_active_reverse_ix on relationship_tuples t_1  (cost=0.42..3.72 rows=2 width=21) (actual time=0.002..0.002 rows=0.93 loops=14)
+                                                                Index Cond: ((subject_type = a_1.node_type) AND (subject_id = a_1.node_id) AND (subject_relation IS NULL))
+                                                                Index Searches: 14
+                                                                Buffers: shared hit=55
+                                                          ->  Index Only Scan using nw_uq on namespace_rewrites w_2  (cost=0.15..2.39 rows=1 width=96) (actual time=0.003..0.003 rows=1.00 loops=13)
+                                                                Index Cond: ((object_type = t_1.object_type) AND (rewrite_kind = 'tuple_to_userset'::text) AND (tupleset_relation = t_1.relation) AND (ttu_relation = a_1.node_rel))
+                                                                Heap Fetches: 13
+                                                                Index Searches: 13
+                                                                Buffers: shared hit=26
+
+duration: 0.227 ms  plan:
+Query Text: INSERT INTO rbac.user_roles (user_id, role_id)
+        SELECT DISTINCT u.user_id, r.role_id
+          FROM rbac._ancestors(v_edge.from_type, v_edge.from_id, v_edge.from_rel) AS a
+          JOIN rbac.roles AS r ON r.role_kind = 'group' AND r.source_id = a.node_id
+         CROSS JOIN rbac._users_of(v_edge.to_type, v_edge.to_id, v_edge.to_rel) AS u
+         WHERE a.node_type = 'group'
+        ON CONFLICT DO NOTHING
+Insert on user_roles  (cost=1838.28..1850.68 rows=0 width=0) (actual time=0.225..0.226 rows=0.00 loops=1)
+  Conflict Resolution: NOTHING
+  Tuples Inserted: 0
+  Conflicting Tuples: 0
+  Buffers: shared hit=158
+  ->  Unique  (cost=1838.28..1850.68 rows=20 width=16) (actual time=0.224..0.226 rows=0.00 loops=1)
+        Buffers: shared hit=158
+        ->  Incremental Sort  (cost=1838.28..1850.58 rows=20 width=16) (actual time=0.224..0.226 rows=0.00 loops=1)
+              Sort Key: ('163512'::bigint), r.role_id
+              Presorted Key: ('163512'::bigint)
+              Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 25kB  Peak Memory: 25kB
+              Buffers: shared hit=158
+              ->  Nested Loop  (cost=1837.67..1849.68 rows=20 width=16) (actual time=0.222..0.223 rows=0.00 loops=1)
+                    Buffers: shared hit=158
+                    ->  Unique  (cost=18.98..19.08 rows=20 width=8) (actual time=0.049..0.052 rows=24.00 loops=1)
+                          Buffers: shared hit=8
+                          ->  Sort  (cost=18.98..19.03 rows=20 width=8) (actual time=0.048..0.049 rows=24.00 loops=1)
+                                Sort Key: ('163512'::bigint)
+                                Sort Method: quicksort  Memory: 25kB
+                                Buffers: shared hit=8
+                                ->  Append  (cost=0.00..18.55 rows=20 width=8) (actual time=0.041..0.046 rows=24.00 loops=1)
+                                      Buffers: shared hit=8
+                                      ->  Result  (cost=0.00..0.01 rows=1 width=8) (actual time=0.000..0.000 rows=0.00 loops=1)
+                                            One-Time Filter: false
+                                      ->  Nested Loop  (cost=0.85..18.44 rows=18 width=8) (actual time=0.041..0.043 rows=24.00 loops=1)
+                                            Buffers: shared hit=8
+                                            ->  Index Scan using roles_source_uq on roles r_1  (cost=0.42..2.64 rows=1 width=8) (actual time=0.027..0.028 rows=1.00 loops=1)
+                                                  Index Cond: ((role_kind = 'group'::text) AND (source_id = '163512'::bigint))
+                                                  Index Searches: 1
+                                                  Buffers: shared hit=4
+                                            ->  Index Only Scan using user_roles_role_ix on user_roles ur  (cost=0.43..12.97 rows=283 width=16) (actual time=0.013..0.014 rows=24.00 loops=1)
+                                                  Index Cond: (role_id = r_1.role_id)
+                                                  Heap Fetches: 0
+                                                  Index Searches: 1
+                                                  Buffers: shared hit=4
+                                      ->  Result  (cost=0.00..0.00 rows=0 width=8) (actual time=0.000..0.000 rows=0.00 loops=1)
+                                            One-Time Filter: false
+                    ->  Materialize  (cost=1818.69..1830.35 rows=1 width=8) (actual time=0.007..0.007 rows=0.00 loops=24)
+                          Storage: Memory  Maximum Storage: 17kB
+                          Buffers: shared hit=150
+                          ->  Nested Loop  (cost=1818.69..1830.34 rows=1 width=8) (actual time=0.166..0.167 rows=0.00 loops=1)
+                                Buffers: shared hit=150
+                                ->  CTE Scan on anc  (cost=1818.27..1825.05 rows=2 width=72) (actual time=0.166..0.167 rows=0.00 loops=1)
+                                      Filter: (node_type = 'group'::text)
+                                      Rows Removed by Filter: 14
+                                      Storage: Memory  Maximum Storage: 17kB
+                                      Buffers: shared hit=150
+                                      CTE anc
+                                        ->  Recursive Union  (cost=0.00..1818.27 rows=301 width=72) (actual time=0.001..0.164 rows=14.00 loops=1)
+                                              Storage: Memory  Maximum Storage: 33kB
+                                              Buffers: shared hit=150
+                                              ->  Result  (cost=0.00..0.01 rows=1 width=72) (actual time=0.000..0.000 rows=1.00 loops=1)
+                                              ->  Nested Loop  (cost=0.57..181.53 rows=30 width=46) (actual time=0.062..0.080 rows=6.50 loops=2)
+                                                    Buffers: shared hit=150
+                                                    ->  WorkTable Scan on anc a  (cost=0.00..0.20 rows=10 width=72) (actual time=0.000..0.000 rows=7.00 loops=2)
+                                                    ->  Append  (cost=0.57..18.10 rows=3 width=47) (actual time=0.009..0.011 rows=0.93 loops=14)
+                                                          Buffers: shared hit=150
+                                                          ->  Nested Loop  (cost=0.57..7.19 rows=1 width=21) (actual time=0.003..0.003 rows=0.00 loops=14)
+                                                                Buffers: shared hit=55
+                                                                ->  Index Scan using rt_active_reverse_ix on relationship_tuples t  (cost=0.42..4.81 rows=1 width=21) (actual time=0.002..0.002 rows=0.00 loops=14)
+                                                                      Index Cond: ((subject_type = a.node_type) AND (subject_id = a.node_id))
+                                                                      Filter: (((a.node_rel IS NULL) AND (subject_relation IS NULL) AND (a.node_type = 'user'::text)) OR (subject_relation = a.node_rel))
+                                                                      Rows Removed by Filter: 1
+                                                                      Index Searches: 14
+                                                                      Buffers: shared hit=55
+                                                                ->  Index Only Scan using nw_uq on namespace_rewrites w  (cost=0.15..2.37 rows=1 width=64) (never executed)
+                                                                      Index Cond: ((object_type = t.object_type) AND (relation = t.relation) AND (rewrite_kind = 'this'::text))
+                                                                      Heap Fetches: 0
+                                                                      Index Searches: 0
+                                                          ->  Index Only Scan using nw_uq on namespace_rewrites w_1  (cost=0.15..2.38 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=14)
+                                                                Index Cond: ((object_type = a.node_type) AND (rewrite_kind = 'computed_userset'::text) AND (computed_relation = a.node_rel))
+                                                                Heap Fetches: 0
+                                                                Index Searches: 14
+                                                                Buffers: shared hit=14
+                                                          ->  Nested Loop  (cost=0.57..8.52 rows=1 width=47) (actual time=0.003..0.006 rows=0.93 loops=14)
+                                                                Buffers: shared hit=81
+                                                                ->  Index Scan using rt_active_reverse_ix on relationship_tuples t_1  (cost=0.42..3.72 rows=2 width=21) (actual time=0.002..0.002 rows=0.93 loops=14)
+                                                                      Index Cond: ((subject_type = a.node_type) AND (subject_id = a.node_id) AND (subject_relation IS NULL))
+                                                                      Index Searches: 14
+                                                                      Buffers: shared hit=55
+                                                                ->  Index Only Scan using nw_uq on namespace_rewrites w_2  (cost=0.15..2.39 rows=1 width=96) (actual time=0.003..0.003 rows=1.00 loops=13)
+                                                                      Index Cond: ((object_type = t_1.object_type) AND (rewrite_kind = 'tuple_to_userset'::text) AND (tupleset_relation = t_1.relation) AND (ttu_relation = a.node_rel))
+                                                                      Heap Fetches: 13
+                                                                      Index Searches: 13
+                                                                      Buffers: shared hit=26
+                                ->  Index Scan using roles_source_uq on roles r  (cost=0.42..2.64 rows=1 width=16) (never executed)
+                                      Index Cond: ((role_kind = 'group'::text) AND (source_id = anc.node_id))
+                                      Index Searches: 0
+
+duration: 0.005 ms  plan:
+Query Text: v_edge.from_type <> 'group'
+           AND EXISTS (SELECT 1 FROM rbac._roles_of(v_edge.to_type, v_edge.to_id, v_edge.to_rel))
+Result  (cost=0.07..0.08 rows=1 width=1) (actual time=0.003..0.004 rows=1.00 loops=1)
+  InitPlan 1
+    ->  Subquery Scan on _roles_of  (cost=0.05..0.11 rows=3 width=0) (actual time=0.003..0.003 rows=1.00 loops=1)
+          ->  HashAggregate  (cost=0.05..0.08 rows=3 width=40) (actual time=0.003..0.003 rows=1.00 loops=1)
+                Group Key: ('user'::text), ('163512'::bigint)
+                Batches: 1  Memory Usage: 32kB
+                ->  Append  (cost=0.00..0.04 rows=3 width=40) (actual time=0.001..0.001 rows=1.00 loops=1)
+                      ->  Result  (cost=0.00..0.01 rows=1 width=40) (actual time=0.000..0.000 rows=0.00 loops=1)
+                            One-Time Filter: false
+                      ->  Result  (cost=0.00..0.01 rows=1 width=40) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      ->  Result  (cost=0.00..0.00 rows=0 width=13) (actual time=0.000..0.000 rows=0.00 loops=1)
+                            One-Time Filter: false
+
+duration: 0.046 ms  plan:
+Query Text: WITH new_roles AS (
+                INSERT INTO rbac.roles (role_kind, source_id)
+                SELECT t.role_kind, t.source_id
+                  FROM rbac._roles_of(v_edge.to_type, v_edge.to_id, v_edge.to_rel) AS t
+                ON CONFLICT DO NOTHING
+                RETURNING role_id, role_kind, source_id
+            )
+            INSERT INTO rbac.user_roles (user_id, role_id)      -- a new singleton role: its user
+            SELECT r.source_id, r.role_id FROM new_roles AS r WHERE r.role_kind = 'user'
+            ON CONFLICT DO NOTHING
+Insert on user_roles  (cost=0.09..0.15 rows=0 width=0) (actual time=0.045..0.046 rows=0.00 loops=1)
+  Conflict Resolution: NOTHING
+  Tuples Inserted: 0
+  Conflicting Tuples: 0
+  Buffers: shared hit=17
+  CTE new_roles
+    ->  Insert on roles  (cost=0.05..0.09 rows=3 width=48) (actual time=0.044..0.045 rows=0.00 loops=1)
+          Conflict Resolution: NOTHING
+          Tuples Inserted: 0
+          Conflicting Tuples: 1
+          Buffers: shared hit=17
+          ->  Subquery Scan on t  (cost=0.05..0.09 rows=3 width=48) (actual time=0.026..0.026 rows=1.00 loops=1)
+                Buffers: shared hit=11
+                ->  HashAggregate  (cost=0.05..0.08 rows=3 width=40) (actual time=0.003..0.003 rows=1.00 loops=1)
+                      Group Key: ('user'::text), ('163512'::bigint)
+                      Batches: 1  Memory Usage: 32kB
+                      ->  Append  (cost=0.00..0.04 rows=3 width=40) (actual time=0.001..0.001 rows=1.00 loops=1)
+                            ->  Result  (cost=0.00..0.01 rows=1 width=40) (actual time=0.000..0.000 rows=0.00 loops=1)
+                                  One-Time Filter: false
+                            ->  Result  (cost=0.00..0.01 rows=1 width=40) (actual time=0.000..0.000 rows=1.00 loops=1)
+                            ->  Result  (cost=0.00..0.00 rows=0 width=13) (actual time=0.000..0.000 rows=0.00 loops=1)
+                                  One-Time Filter: false
+  ->  CTE Scan on new_roles r  (cost=0.00..0.07 rows=3 width=16) (actual time=0.045..0.045 rows=0.00 loops=1)
+        Filter: (role_kind = 'user'::text)
+        Storage: Memory  Maximum Storage: 17kB
+        Buffers: shared hit=17
+
+duration: 0.337 ms  plan:
+Query Text: INSERT INTO rbac.permissions (action, object_type, object_id)
+            SELECT o.action, o.object_type, o.object_id
+              FROM rbac._object_ancestors(v_edge.from_type, v_edge.from_id, v_edge.from_rel) AS o
+            ON CONFLICT DO NOTHING
+Insert on permissions  (cost=1819.52..1829.31 rows=0 width=0) (actual time=0.335..0.336 rows=0.00 loops=1)
+  Conflict Resolution: NOTHING
+  Tuples Inserted: 0
+  Conflicting Tuples: 14
+  Buffers: shared hit=272
+  ->  Subquery Scan on o  (cost=1819.52..1829.31 rows=301 width=80) (actual time=0.022..0.198 rows=14.00 loops=1)
+        Buffers: shared hit=174
+        ->  CTE Scan on anc  (cost=1819.52..1825.54 rows=301 width=72) (actual time=0.002..0.171 rows=14.00 loops=1)
+              Storage: Memory  Maximum Storage: 17kB
+              Buffers: shared hit=150
+              CTE anc
+                ->  Recursive Union  (cost=0.00..1819.52 rows=301 width=72) (actual time=0.001..0.169 rows=14.00 loops=1)
+                      Storage: Memory  Maximum Storage: 33kB
+                      Buffers: shared hit=150
+                      ->  Result  (cost=0.00..0.01 rows=1 width=72) (actual time=0.000..0.001 rows=1.00 loops=1)
+                      ->  Nested Loop  (cost=0.57..181.65 rows=30 width=46) (actual time=0.061..0.082 rows=6.50 loops=2)
+                            Buffers: shared hit=150
+                            ->  WorkTable Scan on anc a  (cost=0.00..0.20 rows=10 width=72) (actual time=0.000..0.001 rows=7.00 loops=2)
+                            ->  Append  (cost=0.57..18.12 rows=3 width=47) (actual time=0.008..0.011 rows=0.93 loops=14)
+                                  Buffers: shared hit=150
+                                  ->  Nested Loop  (cost=0.57..7.19 rows=1 width=21) (actual time=0.003..0.003 rows=0.00 loops=14)
+                                        Buffers: shared hit=55
+                                        ->  Index Scan using rt_active_reverse_ix on relationship_tuples t  (cost=0.42..4.81 rows=1 width=21) (actual time=0.002..0.002 rows=0.00 loops=14)
+                                              Index Cond: ((subject_type = a.node_type) AND (subject_id = a.node_id))
+                                              Filter: ((object_type <> 'group'::text) AND (((a.node_rel IS NULL) AND (subject_relation IS NULL) AND (a.node_type = 'user'::text)) OR (subject_relation = a.node_rel)))
+                                              Rows Removed by Filter: 1
+                                              Index Searches: 14
+                                              Buffers: shared hit=55
+                                        ->  Index Only Scan using nw_uq on namespace_rewrites w  (cost=0.15..2.37 rows=1 width=64) (never executed)
+                                              Index Cond: ((object_type = t.object_type) AND (relation = t.relation) AND (rewrite_kind = 'this'::text))
+                                              Heap Fetches: 0
+                                              Index Searches: 0
+                                  ->  Result  (cost=0.15..2.38 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=14)
+                                        One-Time Filter: (a.node_type <> 'group'::text)
+                                        Buffers: shared hit=14
+                                        ->  Index Only Scan using nw_uq on namespace_rewrites w_1  (cost=0.15..2.38 rows=1 width=32) (actual time=0.003..0.003 rows=0.00 loops=14)
+                                              Index Cond: ((object_type = a.node_type) AND (rewrite_kind = 'computed_userset'::text) AND (computed_relation = a.node_rel))
+                                              Heap Fetches: 0
+                                              Index Searches: 14
+                                              Buffers: shared hit=14
+                                  ->  Nested Loop  (cost=0.57..8.52 rows=1 width=47) (actual time=0.003..0.006 rows=0.93 loops=14)
+                                        Buffers: shared hit=81
+                                        ->  Index Scan using rt_active_reverse_ix on relationship_tuples t_1  (cost=0.42..3.73 rows=2 width=21) (actual time=0.002..0.002 rows=0.93 loops=14)
+                                              Index Cond: ((subject_type = a.node_type) AND (subject_id = a.node_id) AND (subject_relation IS NULL))
+                                              Filter: (object_type <> 'group'::text)
+                                              Index Searches: 14
+                                              Buffers: shared hit=55
+                                        ->  Index Only Scan using nw_uq on namespace_rewrites w_2  (cost=0.15..2.39 rows=1 width=96) (actual time=0.003..0.003 rows=1.00 loops=13)
+                                              Index Cond: ((object_type = t_1.object_type) AND (rewrite_kind = 'tuple_to_userset'::text) AND (tupleset_relation = t_1.relation) AND (ttu_relation = a.node_rel))
+                                              Heap Fetches: 13
+                                              Index Searches: 13
+                                              Buffers: shared hit=26
+
+duration: 0.664 ms  plan:
+Query Text: INSERT INTO rbac.role_permissions (role_id, permission_id)
+            SELECT DISTINCT r.role_id, p.permission_id
+              FROM rbac._object_ancestors(v_edge.from_type, v_edge.from_id, v_edge.from_rel) AS o
+              JOIN rbac.permissions AS p
+                ON p.object_type = o.object_type AND p.object_id = o.object_id AND p.action = o.action
+             CROSS JOIN rbac._roles_of(v_edge.to_type, v_edge.to_id, v_edge.to_rel) AS t
+              JOIN rbac.roles AS r ON r.role_kind = t.role_kind AND r.source_id = t.source_id
+            ON CONFLICT DO NOTHING
+Insert on role_permissions  (cost=2594.53..2594.54 rows=0 width=0) (actual time=0.661..0.664 rows=0.00 loops=1)
+  Conflict Resolution: NOTHING
+  Tuples Inserted: 14
+  Conflicting Tuples: 0
+  Buffers: shared hit=437
+  ->  Unique  (cost=2594.53..2594.54 rows=1 width=16) (actual time=0.273..0.278 rows=14.00 loops=1)
+        Buffers: shared hit=265
+        ->  Sort  (cost=2594.53..2594.54 rows=1 width=16) (actual time=0.272..0.275 rows=14.00 loops=1)
+              Sort Key: r.role_id, p.permission_id
+              Sort Method: quicksort  Memory: 25kB
+              Buffers: shared hit=265
+              ->  Nested Loop  (cost=1820.42..2594.52 rows=1 width=16) (actual time=0.030..0.269 rows=14.00 loops=1)
+                    Buffers: shared hit=265
+                    ->  Nested Loop  (cost=1820.01..2586.61 rows=3 width=48) (actual time=0.024..0.235 rows=14.00 loops=1)
+                          Buffers: shared hit=209
+                          ->  Unique  (cost=0.06..0.08 rows=3 width=40) (actual time=0.015..0.015 rows=1.00 loops=1)
+                                Buffers: shared hit=3
+                                ->  Sort  (cost=0.06..0.07 rows=3 width=40) (actual time=0.014..0.015 rows=1.00 loops=1)
+                                      Sort Key: ('user'::text), ('163512'::bigint)
+                                      Sort Method: quicksort  Memory: 25kB
+                                      Buffers: shared hit=3
+                                      ->  Append  (cost=0.00..0.04 rows=3 width=40) (actual time=0.001..0.002 rows=1.00 loops=1)
+                                            ->  Result  (cost=0.00..0.01 rows=1 width=40) (actual time=0.000..0.000 rows=0.00 loops=1)
+                                                  One-Time Filter: false
+                                            ->  Result  (cost=0.00..0.01 rows=1 width=40) (actual time=0.000..0.000 rows=1.00 loops=1)
+                                            ->  Result  (cost=0.00..0.00 rows=0 width=13) (actual time=0.000..0.000 rows=0.00 loops=1)
+                                                  One-Time Filter: false
+                          ->  Materialize  (cost=1819.95..2586.49 rows=1 width=8) (actual time=0.009..0.218 rows=14.00 loops=1)
+                                Storage: Memory  Maximum Storage: 17kB
+                                Buffers: shared hit=206
+                                ->  Nested Loop  (cost=1819.95..2586.49 rows=1 width=8) (actual time=0.008..0.215 rows=14.00 loops=1)
+                                      Buffers: shared hit=206
+                                      ->  CTE Scan on anc  (cost=1819.52..1825.54 rows=301 width=72) (actual time=0.001..0.171 rows=14.00 loops=1)
+                                            Storage: Memory  Maximum Storage: 17kB
+                                            Buffers: shared hit=150
+                                            CTE anc
+                                              ->  Recursive Union  (cost=0.00..1819.52 rows=301 width=72) (actual time=0.001..0.168 rows=14.00 loops=1)
+                                                    Storage: Memory  Maximum Storage: 33kB
+                                                    Buffers: shared hit=150
+                                                    ->  Result  (cost=0.00..0.01 rows=1 width=72) (actual time=0.000..0.000 rows=1.00 loops=1)
+                                                    ->  Nested Loop  (cost=0.57..181.65 rows=30 width=46) (actual time=0.063..0.082 rows=6.50 loops=2)
+                                                          Buffers: shared hit=150
+                                                          ->  WorkTable Scan on anc a  (cost=0.00..0.20 rows=10 width=72) (actual time=0.000..0.000 rows=7.00 loops=2)
+                                                          ->  Append  (cost=0.57..18.12 rows=3 width=47) (actual time=0.009..0.011 rows=0.93 loops=14)
+                                                                Buffers: shared hit=150
+                                                                ->  Nested Loop  (cost=0.57..7.19 rows=1 width=21) (actual time=0.003..0.003 rows=0.00 loops=14)
+                                                                      Buffers: shared hit=55
+                                                                      ->  Index Scan using rt_active_reverse_ix on relationship_tuples t  (cost=0.42..4.81 rows=1 width=21) (actual time=0.003..0.003 rows=0.00 loops=14)
+                                                                            Index Cond: ((subject_type = a.node_type) AND (subject_id = a.node_id))
+                                                                            Filter: ((object_type <> 'group'::text) AND (((a.node_rel IS NULL) AND (subject_relation IS NULL) AND (a.node_type = 'user'::text)) OR (subject_relation = a.node_rel)))
+                                                                            Rows Removed by Filter: 1
+                                                                            Index Searches: 14
+                                                                            Buffers: shared hit=55
+                                                                      ->  Index Only Scan using nw_uq on namespace_rewrites w  (cost=0.15..2.37 rows=1 width=64) (never executed)
+                                                                            Index Cond: ((object_type = t.object_type) AND (relation = t.relation) AND (rewrite_kind = 'this'::text))
+                                                                            Heap Fetches: 0
+                                                                            Index Searches: 0
+                                                                ->  Result  (cost=0.15..2.38 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=14)
+                                                                      One-Time Filter: (a.node_type <> 'group'::text)
+                                                                      Buffers: shared hit=14
+                                                                      ->  Index Only Scan using nw_uq on namespace_rewrites w_1  (cost=0.15..2.38 rows=1 width=32) (actual time=0.002..0.002 rows=0.00 loops=14)
+                                                                            Index Cond: ((object_type = a.node_type) AND (rewrite_kind = 'computed_userset'::text) AND (computed_relation = a.node_rel))
+                                                                            Heap Fetches: 0
+                                                                            Index Searches: 14
+                                                                            Buffers: shared hit=14
+                                                                ->  Nested Loop  (cost=0.57..8.52 rows=1 width=47) (actual time=0.003..0.006 rows=0.93 loops=14)
+                                                                      Buffers: shared hit=81
+                                                                      ->  Index Scan using rt_active_reverse_ix on relationship_tuples t_1  (cost=0.42..3.73 rows=2 width=21) (actual time=0.002..0.003 rows=0.93 loops=14)
+                                                                            Index Cond: ((subject_type = a.node_type) AND (subject_id = a.node_id) AND (subject_relation IS NULL))
+                                                                            Filter: (object_type <> 'group'::text)
+                                                                            Index Searches: 14
+                                                                            Buffers: shared hit=55
+                                                                      ->  Index Only Scan using nw_uq on namespace_rewrites w_2  (cost=0.15..2.39 rows=1 width=96) (actual time=0.003..0.003 rows=1.00 loops=13)
+                                                                            Index Cond: ((object_type = t_1.object_type) AND (rewrite_kind = 'tuple_to_userset'::text) AND (tupleset_relation = t_1.relation) AND (ttu_relation = a.node_rel))
+                                                                            Heap Fetches: 13
+                                                                            Index Searches: 13
+                                                                            Buffers: shared hit=26
+                                      ->  Index Scan using permissions_object_uq on permissions p  (cost=0.42..2.53 rows=1 width=30) (actual time=0.003..0.003 rows=1.00 loops=14)
+                                            Index Cond: ((object_type = anc.node_type) AND (object_id = anc.node_id) AND (action = anc.node_rel))
+                                            Index Searches: 14
+                                            Buffers: shared hit=56
+                    ->  Index Scan using roles_source_uq on roles r  (cost=0.42..2.64 rows=1 width=21) (actual time=0.002..0.002 rows=1.00 loops=14)
+                          Index Cond: ((role_kind = ('user'::text)) AND (source_id = ('163512'::bigint)))
+                          Index Searches: 14
+                          Buffers: shared hit=56
+
+duration: 0.040 ms  plan:
+Query Text: SELECT e.from_type, e.from_id, e.from_rel, e.to_type, e.to_id, e.to_rel
+          FROM rbac._tuple_edges(p_object_type, p_object_id, p_relation,
+                                 p_subject_type, p_subject_id, p_subject_relation) AS e
+Query Parameters: $1 = 'folder', $2 = '175275', $3 = 'viewer', $4 = 'group', $5 = '163512', $6 = 'member', $7 = NULL, $8 = NULL, $9 = NULL, $10 = NULL, $11 = NULL, $12 = NULL, $13 = NULL, $14 = NULL, $15 = NULL, $16 = NULL, $17 = NULL, $18 = NULL, $19 = NULL, $20 = NULL, $21 = NULL, $22 = NULL
+Index Only Scan using nw_uq on namespace_rewrites w  (cost=0.15..2.37 rows=1 width=144) (actual time=0.038..0.038 rows=1.00 loops=1)
+  Index Cond: ((object_type = 'folder'::text) AND (relation = 'viewer'::text) AND (rewrite_kind = 'this'::text))
+  Heap Fetches: 1
+  Index Searches: 1
+  Buffers: shared hit=2
+
+duration: 0.002 ms  plan:
+Query Text: SELECT v_tuples, 0, v_ins, 0::bigint
+Result  (cost=0.00..0.01 rows=1 width=24) (actual time=0.000..0.000 rows=1.00 loops=1)
+
+duration: 8.761 ms  plan:
+Query Text: SELECT * FROM rbac.grant_tuple($1, $2, $3, $4, $5, $6)
+Query Parameters: $1 = 'folder', $2 = '175275', $3 = 'viewer', $4 = 'group', $5 = '163512', $6 = 'member'
+Function Scan on grant_tuple  (cost=0.25..10.25 rows=1000 width=24) (actual time=8.759..8.759 rows=1.00 loops=1)
+  Buffers: shared hit=1907
