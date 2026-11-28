@@ -12,7 +12,13 @@ All 16 configurations (4 scales × 4 shapes) ran with the approved `full` profil
 | L | 18:21–08:53 (14 h 32 min; L_cyclic 10 h) | 3 completed, L_cyclic infeasible (configuration time cap) |
 | XL | 2026-11-28 08:53–17:31 (8 h 38 min; XL_cyclic 6 h 17 min) | 4 completed |
 
-- Every run was on mains power, Balanced power plan, with the tuned server (CLAUDE.md 11.1); `env.json` records each scale's invocation.
+- Balanced power plan, tuned server (CLAUDE.md 11.1); `env.json` records each scale's invocation.
+- **Correction (found in Phase 8): not every configuration ran on mains power.** The harness refuses to *start* on battery and records the power source before and after each configuration, but it does not watch the power source during a configuration. The Windows event log (Kernel-Power event 105, saved as `results/power_events.csv`) shows five stretches on battery. Each began when the battery reached 99–100 % and ended when it had fallen to 65–85 %:
+  - **M_cyclic** (2026-11-27 16:35–17:51): the last 11 min of reads, all writes, most of the mixed phase.
+  - **L_cyclic** (19:58–21:40 and 22:38–01:23): part of the closure build attempt and the RBAC build, part of the reads, part of the writes.
+  - **XL_cyclic** (2026-11-28 11:55–12:59 and from 14:28): part of the reads, most of the mixed phase (Strategy A only).
+  - **XL_diamond_heavy** (from 14:28): every phase, including the build attempts.
+  - The other 12 configurations ran on mains power throughout. The before/after records in `load.csv` and `verify.csv` missed most of this: M_cyclic, for example, was on mains power at both ends.
 - **The `git.dirty` flag in env.json is true** for every run. It comes from `git status --porcelain`, which lists untracked files. No tracked file under `secureaccess/`, `sql/`, `scripts/` or `tests/` changed between the harness commit `0a4afb4` and `32a891c`. So every scale ran on the committed harness; the flag reflects the untracked `report/` and `scripts/make_report_figures.py` and the results not yet committed.
 
 ### Correctness (results/tables/verification.md)

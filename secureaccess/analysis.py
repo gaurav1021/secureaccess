@@ -185,9 +185,19 @@ def tables_storage(storage: pd.DataFrame, expressiveness: pd.DataFrame, out: Pat
     if not expressiveness.empty:
         piv = expressiveness.pivot_table(index=["scale", "shape"], columns="metric", values="value",
                                          aggfunc="first", observed=True).reset_index()
+        for col in piv.columns[2:]:
+            piv[col] = pd.array(pd.to_numeric(piv[col]).round(), dtype="Int64")
         write_table(out, "expressiveness", "Expressiveness: what each derived representation needs", [
             "rbac_*: rbac.stats() right after rbac.rebuild() (canonical catalogue).",
         ], piv)
+
+
+def statement_timeout_s(results: Path) -> float | None:
+    env_path = results / "env.json"
+    if not env_path.exists():
+        return None
+    value = json.loads(env_path.read_text(encoding="utf-8")).get("profile", {}).get("statement_timeout_s")
+    return float(value) if value is not None else None
 
 
 def mixed_ops_by_scale(results: Path) -> dict[str, int]:
@@ -199,6 +209,43 @@ def mixed_ops_by_scale(results: Path) -> dict[str, int]:
     base = profile.get("mixed_ops")
     over = profile.get("scale_overrides", {})
     return {s: int(over.get(s, {}).get("mixed_ops", base)) for s in SCALE_ORDER if base is not None}
+
+
+def phase_gap(reads: pd.DataFrame, mixed: pd.DataFrame) -> pd.DataFrame:
+    """Median latency of the SAME checks in the reads phase and in the mixed phase (checks with no
+    write pending), per configuration and strategy. Both phases index one workload list: the n-th
+    read of a mixed sequence is check n (benchmark.phase_mixed), and a reads-phase row's seq is its
+    check's index. Both medians are over ok checks only."""
+    r = reads[(reads.op == "check") & (reads.status == "ok")]
+    m = mixed[mixed.kind == "read"].sort_values(["scale", "shape", "strategy", "ratio", "seq"]).copy()
+    m["check_index"] = m.groupby(["scale", "shape", "strategy", "ratio"], observed=True).cumcount()
+    m = m[(m.status == "ok") & (m.phase.isna() | (m.phase.astype(str) == ""))]
+    rows = []
+    for (scale, shape, strategy), gm in m.groupby(["scale", "shape", "strategy"], observed=True):
+        gr_all = r[(r.scale == scale) & (r["shape"] == shape) & (r.strategy == strategy)]
+        n_checks = int(reads[(reads.op == "check") & (reads.scale == scale) & (reads["shape"] == shape)].seq.max()) + 1
+        used = {int(i) % n_checks for i in gm.check_index}        # the sequence wraps around the list
+        gr = gr_all[gr_all.seq.isin(used)]
+        if not len(gr):
+            continue
+        rm, mm = float(gr.ms.median()), float(gm.ms.median())
+        rows.append({"scale": scale, "shape": shape, "strategy": strategy, "checks": len(used),
+                     "reads_median_ms": rm, "mixed_median_ms": mm, "reads_over_mixed": rm / mm})
+    return pd.DataFrame(rows)
+
+
+def tables_phase_gap(reads: pd.DataFrame, mixed: pd.DataFrame, out: Path) -> pd.DataFrame:
+    t = phase_gap(reads, mixed)
+    write_table(out, "phase_gap", "Same checks, two phases: median check latency in the reads and mixed phases", [
+        "checks: distinct checks the mixed phase ran (the first checks of the workload list); reads_median_ms is "
+        "the reads-phase median over those same checks (all repetitions); mixed_median_ms over the mixed-phase "
+        "executions with no write pending, all ratios. reads_over_mixed > 1: the check ran faster in the mixed phase.",
+        "The two phases differ in order (reads run first, right after VACUUM ANALYZE; mixed runs after the write "
+        "phase) and in connection use (reads interleave three connections in blocks of 250 operations; each mixed "
+        "sequence uses one connection). The cause of the difference was not determined.",
+    ], t)
+    return t
+
 
 
 def _ranking_changes(done: pd.DataFrame) -> bool | str:
@@ -371,6 +418,21 @@ def tables_verification(reads: pd.DataFrame, mixed: pd.DataFrame, verify: pd.Dat
     t = t.fillna({"not_compared_reads": "", "not_compared_mixed": ""})
     t = t[keys + ["run_reads", "compared_reads", "mismatches_reads", "not_compared_reads",
                   "run_mixed", "compared_mixed", "mismatches_mixed", "not_compared_mixed", "full_state_verification"]]
+    totals = []
+    for phase, df in (("reads", reads[reads.op == "check"] if not reads.empty else reads),
+                      ("mixed", mixed[mixed.kind == "read"] if not mixed.empty else mixed)):
+        if df.empty:
+            continue
+        compared = df.correct.astype(str).isin(["True", "False"])
+        missing = df[~compared].status.value_counts()
+        totals.append({"phase": phase, "checks_run": len(df), "compared": int(compared.sum()),
+                       "mismatches": int((df.correct.astype(str) == "False").sum()),
+                       "not_compared": ", ".join(f"{k}={v}" for k, v in missing.items()),
+                       "configurations": df.groupby(["scale", "shape"], observed=True).ngroups})
+    write_table(out, "verification_totals", "Correctness evidence, totals over all configurations", [
+        "checks_run: benchmarked checks (reads phase: all repetitions; mixed phase: all ratios, including "
+        "checks run while a write was pending). compared / mismatches / not_compared as in verification.md.",
+    ], pd.DataFrame(totals))
     write_table(out, "verification", "Correctness evidence", [
         "compared: completed checks whose answer was compared with the oracle's label "
         "(mixed phase: the label for the state the check ran on, including a pending write).",
@@ -380,6 +442,32 @@ def tables_verification(reads: pd.DataFrame, mixed: pd.DataFrame, verify: pd.Dat
         "full_state_verification: diff() of the stored derived state against a full recomputation, "
         "after all phases; skipped where the build took longer than the profile's verify_max_build_s.",
     ], t)
+
+
+def tables_status_totals(frames: dict[str, pd.DataFrame], out: Path) -> None:
+    """Operations per phase and status over all configurations (nothing is dropped)."""
+    rows = []
+    for phase, df in frames.items():
+        if df.empty:
+            continue
+        if phase == "reads":
+            groups = [(f"reads: {op}", g) for op, g in df.groupby("op")]
+        elif phase == "consistency":
+            groups = [("consistency", df)]
+        else:
+            groups = [(phase, df)]
+        for name, g in groups:
+            row: dict[str, object] = {"phase": name, "operations": len(g)}
+            for status, n in g.status.value_counts().items():
+                row[str(status)] = int(n)
+            rows.append(row)
+    t = pd.DataFrame(rows)
+    for col in t.columns[2:]:
+        t[col] = pd.array(t[col], dtype="Int64")
+    write_table(out, "status_totals", "Operations by phase and status, all configurations", [
+        "Every recorded operation, including warm-up-free timed operations of every repetition. Empty = 0.",
+    ], t)
+
 
 
 def tables_load(load: pd.DataFrame, out: Path) -> None:
@@ -404,6 +492,206 @@ def table_environment(results: Path, out: Path) -> None:
         source = f' ({s["source"]})' if isinstance(s, dict) else ""
         rows.append({"item": name, "value": f"{value}{source}"})
     write_table(out, "environment", "Environment (results/env.json)", [], pd.DataFrame(rows))
+
+
+
+# --- report summaries (compact pivots of the tables above; still computed from raw only) ----
+
+SHORT = {"rebac_cte": "A", "rebac_closure": "B", "rbac": "C"}
+
+
+def _pivot_pct(df: pd.DataFrame, keys: list[str], qs: tuple[int, ...]) -> pd.DataFrame:
+    """One row per key: <A|B|C>_p<q>_ms over ok operations, plus <A|B|C>_not_ok."""
+    rows = []
+    for key, g in df.groupby(keys, observed=True):
+        row = dict(zip(keys, key if isinstance(key, tuple) else (key,)))
+        for strategy in STRATEGY_ORDER:
+            gs = g[g.strategy == strategy]
+            ok = gs[gs.status == "ok"]
+            for q in qs:
+                row[f"{SHORT[strategy]}_p{q}_ms"] = pct(ok.ms, q) if len(gs) else float("nan")
+            row[f"{SHORT[strategy]}_not_ok"] = int((gs.status != "ok").sum()) if len(gs) else pd.NA
+        rows.append(row)
+    out = pd.DataFrame(rows)
+    for strategy in STRATEGY_ORDER:
+        out[f"{SHORT[strategy]}_not_ok"] = pd.array(out[f"{SHORT[strategy]}_not_ok"], dtype="Int64")
+    return out
+
+
+def summary_checks(reads: pd.DataFrame, out: Path) -> None:
+    checks = reads[reads.op == "check"]
+    t = _pivot_pct(checks, ["scale", "shape"], (50, 99))
+    t["A_over_B_p50"] = t.A_p50_ms / t.B_p50_ms
+    t["A_over_C_p50"] = t.A_p50_ms / t.C_p50_ms
+    t["C_over_B_p50"] = t.C_p50_ms / t.B_p50_ms
+    allow = checks[checks.expected.astype(str) == "True"]
+    max_depth = allow.groupby(["scale", "shape"], observed=True).depth.max()
+    t["max_allow_depth"] = pd.array([max_depth.get((r.scale, r.shape)) for r in t.itertuples()], dtype="Int64")
+    cols = ["scale", "shape", "A_p50_ms", "B_p50_ms", "C_p50_ms", "A_p99_ms", "B_p99_ms", "C_p99_ms",
+            "A_over_B_p50", "A_over_C_p50", "C_over_B_p50", "A_not_ok", "max_allow_depth"]
+    write_table(out, "summary_checks", "Summary: check latency per strategy (ms)", [
+        "A = recursive CTE, B = closure, C = RBAC. Percentiles over completed (ok) checks of all repetitions.",
+        "A_over_B_p50 = A_p50_ms / B_p50_ms (likewise A_over_C, C_over_B). Empty where a strategy was not built.",
+        "A_not_ok: checks with no answer (depth_limit). max_allow_depth: deepest realized ALLOW path in the workload.",
+    ], t[cols])
+
+
+def summary_lookups(reads: pd.DataFrame, out: Path) -> None:
+    other = reads[reads.op != "check"]
+    t = _pivot_pct(other, ["op", "scale", "shape"], (50, 99))
+    sized = other[other.status == "ok"].copy()
+    sized["size"] = pd.to_numeric(sized.result, errors="coerce")
+    size = sized.groupby(["op", "scale", "shape"], observed=True)["size"].mean()
+    t["mean_result_size"] = [size.get((r.op, r.scale, r.shape), float("nan")) for r in t.itertuples()]
+    t["A_over_B_p50"] = t.A_p50_ms / t.B_p50_ms
+    t["A_over_C_p50"] = t.A_p50_ms / t.C_p50_ms
+    cols = ["op", "scale", "shape", "A_p50_ms", "B_p50_ms", "C_p50_ms", "A_p99_ms", "B_p99_ms", "C_p99_ms",
+            "A_over_B_p50", "A_over_C_p50", "A_not_ok", "mean_result_size"]
+    write_table(out, "summary_lookups", "Summary: lookup and expand latency per strategy (ms)", [
+        "Percentiles over completed operations. A_not_ok: depth_limit, timeout or skipped_after_timeouts.",
+        "mean_result_size: mean number of objects (lookup) or users (expand) returned, over completed operations.",
+    ], t[cols])
+
+
+def summary_writes(writes: pd.DataFrame, out: Path, timeout_s: float | None = None) -> None:
+    do = writes[writes.phase == "do"].copy()
+    t = _pivot_pct(do, ["scale", "shape", "op_type"], (50,))
+    ok = do[do.status == "ok"].copy()
+    ok["derived"] = (pd.to_numeric(ok.derived_inserted, errors="coerce").fillna(0)
+                     + pd.to_numeric(ok.derived_deleted, errors="coerce").fillna(0))
+    derived = ok.groupby(["scale", "shape", "op_type", "strategy"], observed=True).derived.mean()
+    for strategy in ("rebac_closure", "rbac"):
+        t[f"{SHORT[strategy]}_mean_derived_rows"] = [
+            derived.get((r.scale, r.shape, r.op_type, strategy), float("nan")) for r in t.itertuples()]
+    t["B_over_A_p50"] = t.B_p50_ms / t.A_p50_ms
+    t["C_over_A_p50"] = t.C_p50_ms / t.A_p50_ms
+    cols = ["scale", "shape", "op_type", "A_p50_ms", "B_p50_ms", "C_p50_ms", "B_over_A_p50", "C_over_A_p50",
+            "B_mean_derived_rows", "C_mean_derived_rows", "B_not_ok", "C_not_ok"]
+    if timeout_s is not None:
+        slow = ok[ok.ms > timeout_s * 1000].groupby(["scale", "shape", "op_type", "strategy"], observed=True).size()
+        n_ok = ok.groupby(["scale", "shape", "op_type", "strategy"], observed=True).size()
+        for strategy in ("rebac_closure", "rbac"):
+            t[f"{SHORT[strategy]}_ok_over_timeout"] = pd.array(
+                [int(slow.get((r.scale, r.shape, r.op_type, strategy), 0)) if (r.scale, r.shape, r.op_type, strategy) in n_ok
+                 else pd.NA for r in t.itertuples()], dtype="Int64")
+            t[f"{SHORT[strategy]}_n_ok"] = pd.array(
+                [int(n_ok.get((r.scale, r.shape, r.op_type, strategy), 0)) if (r.scale, r.shape, r.op_type, strategy) in n_ok
+                 else pd.NA for r in t.itertuples()], dtype="Int64")
+        cols += ["B_n_ok", "B_ok_over_timeout", "C_n_ok", "C_ok_over_timeout"]
+    write_table(out, "summary_writes", "Summary: write latency per strategy (ms), the 'do' half of each pair", [
+        "p50 over completed writes of all repetitions. *_mean_derived_rows: mean closure rows (B) or "
+        "user_roles + role_permissions rows (C) inserted plus deleted per completed write. *_not_ok: timeouts.",
+        "*_n_ok: completed writes; *_ok_over_timeout: completed writes whose client-side latency exceeded the "
+        "profile's statement_timeout (the timeout bounds statement execution in the server, not the whole call).",
+    ], t[cols])
+
+
+def summary_storage(storage: pd.DataFrame, expressiveness: pd.DataFrame, load: pd.DataFrame, out: Path) -> None:
+    part = storage.copy()
+    part["part"] = part.table.map(lambda t: "tuples" if t == "public.relationship_tuples"
+                                  else "closure" if t == "rebac_closure.closure"
+                                  else "rbac" if t.startswith("rbac.") else "other")
+    agg = part.groupby(["scale", "shape", "part"], observed=True)["total_bytes"].sum()
+    exp = expressiveness.pivot_table(index=["scale", "shape"], columns="metric", values="value",
+                                     aggfunc="first", observed=True)
+    builds = {(str(r.scale), str(r.shape), r.step): r for r in load[load.step.str.startswith("build_")].itertuples()}
+    rows = []
+    for (scale, shape) in exp.index:
+        def mb(p: str) -> float:
+            return float(agg.get((scale, shape, p), float("nan"))) / 2**20
+
+        def metric(name: str) -> float:
+            return float(exp[name].get((scale, shape), float("nan"))) if name in exp else float("nan")
+        cb = builds.get((str(scale), str(shape), "build_rebac_closure"))
+        rb = builds.get((str(scale), str(shape), "build_rbac"))
+        closure_built = cb is not None and cb.status == "ok"
+        rbac_built = rb is not None and rb.status == "ok"
+        tuples = metric("active_tuples")
+        rows.append({
+            "scale": scale, "shape": shape, "active_tuples": tuples, "tuples_MB": mb("tuples"),
+            "closure_rows": metric("closure_rows") if closure_built else float("nan"),
+            "closure_MB": mb("closure") if closure_built else float("nan"),
+            "closure_rows_per_tuple": metric("closure_rows") / tuples if closure_built else float("nan"),
+            "closure_build_s": float(cb.seconds) if closure_built else float("nan"),
+            "rbac_assignments": (metric("rbac_user_role_assignments") + metric("rbac_role_permission_assignments"))
+                                if rbac_built else float("nan"),
+            "rbac_MB": mb("rbac") if rbac_built else float("nan"),
+            "rbac_build_s": float(rb.seconds) if rbac_built else float("nan"),
+            "not_built": ", ".join(n for n, b, x in (("closure", closure_built, cb), ("rbac", rbac_built, rb))
+                                   if x is not None and not b),
+        })
+    t = pd.DataFrame(rows)
+    for col in ("active_tuples", "closure_rows", "rbac_assignments"):
+        t[col] = pd.array(pd.to_numeric(t[col]).round(), dtype="Int64")
+    write_table(out, "summary_storage", "Summary: derived-state size and build time per configuration", [
+        "*_MB: pg_total_relation_size (heap + indexes) after load. tuples = public.relationship_tuples (shared by all).",
+        "closure_rows: rows of rebac_closure.closure; rbac_assignments: user_roles + role_permissions rows.",
+        "*_build_s: full build after the bulk load. not_built: the build exceeded its cap (see infeasible.md).",
+    ], t)
+
+
+def summary_mixed(tot: pd.DataFrame, out: Path, gap: pd.DataFrame | None = None) -> None:
+    a_gap = ({(str(r.scale), str(r.shape)): float(r.reads_over_mixed)
+              for r in gap[gap.strategy == "rebac_cte"].itertuples()} if gap is not None and not gap.empty else {})
+    rows = []
+    for (scale, shape, ratio), g in tot.groupby(["scale", "shape", "ratio"], observed=True, sort=False):
+        row = {"scale": scale, "shape": shape, "ratio": ratio}
+        for strategy in STRATEGY_ORDER:
+            gs = g[g.strategy == strategy]
+            row[f"{SHORT[strategy]}_total_s"] = (float(gs.total_s.iloc[0]) if len(gs) and bool(gs.complete.iloc[0])
+                                                 else float("nan"))
+        done = g[g.complete].sort_values("total_s")
+        row["order"] = " < ".join(SHORT[str(s)] for s in done.strategy)
+        row["margin"] = (float(done.total_s.iloc[1]) / float(done.total_s.iloc[0])) if len(done) >= 2 else float("nan")
+        gap_a = a_gap.get((str(scale), str(shape)), float("nan"))
+        row["A_reads_over_mixed"] = gap_a
+        row["A_win_exceeds_A_gap"] = ("" if not len(done) or str(done.strategy.iloc[0]) != "rebac_cte" or len(done) < 2
+                                      else bool(row["margin"] > gap_a))
+        rows.append(row)
+    t = pd.DataFrame(rows)
+    t["_r"] = t.ratio.map(lambda r: -int(str(r).split(":")[0]))
+    t["_s"] = t.scale.map(lambda v: SCALE_ORDER.index(str(v)))
+    t["_h"] = t["shape"].map(lambda v: SHAPE_ORDER.index(str(v)))
+    t = t.sort_values(["_s", "_h", "_r"]).drop(columns=["_r", "_s", "_h"])
+    write_table(out, "summary_mixed", "Summary: mixed workload total time per strategy (s), complete sequences only", [
+        "Empty where the sequence was incomplete or the strategy was not built (see mixed.md).",
+        "order: fastest first. A = recursive CTE, B = closure, C = RBAC. margin: second-fastest total / fastest total.",
+        "A_reads_over_mixed: Strategy A's phase gap for this configuration (phase_gap.md). Where A is fastest, "
+        "A_win_exceeds_A_gap says whether A's margin is larger than that gap, i.e. whether A would still be fastest "
+        "if its mixed-phase checks were as slow, relative to the mixed phase, as in the reads phase. "
+        "This is a sensitivity check on the measured ranking, not a measurement.",
+    ], t)
+
+
+def summary_consistency(cons: pd.DataFrame, out: Path) -> None:
+    rows = []
+    for (strategy, iso), g in cons.groupby(["strategy", "isolation"], observed=True):
+        configs = after_total = allow_after = 0
+        first_deny: list[float] = []
+        new_txn: list[str] = []
+        for _, gc in g.groupby(["scale", "shape"], observed=True):
+            rev = gc[gc.event == "revoke_committed"]
+            if not len(rev):
+                continue
+            configs += 1
+            commit_ns = float(rev.end_ns.iloc[0])
+            checks = gc[(gc.event == "check") & (gc.start_ns > commit_ns)]
+            after_total += len(checks)
+            allow_after += int((checks.result.astype(str) == "True").sum())
+            deny = checks[checks.result.astype(str) == "False"]
+            if len(deny):
+                first_deny.append((float(deny.start_ns.min()) - commit_ns) / 1e6)
+            new_txn += list(gc[gc.event == "check_new_transaction"].result.astype(str))
+        rows.append({"strategy": strategy, "isolation": iso, "configurations": configs,
+                     "checks_started_after_commit": after_total, "allow_after_commit": allow_after,
+                     "max_first_deny_after_commit_ms": max(first_deny) if first_deny else float("nan"),
+                     "new_transaction_allow": sum(v == "True" for v in new_txn),
+                     "not_ok": int((g.status != "ok").sum())})
+    write_table(out, "summary_consistency", "Summary: consistency experiment per strategy and isolation level", [
+        "Over all configurations where the experiment ran. allow_after_commit: checks that started after the "
+        "revoke committed and still returned ALLOW. new_transaction_allow: checks in a new transaction after "
+        "the reader's transaction that returned ALLOW (expected 0).",
+    ], pd.DataFrame(rows))
 
 
 # --- figures -------------------------------------------------------------------------
@@ -498,6 +786,7 @@ def analyze(results: Path) -> list[Path]:
     infeasible = load_all(results, "infeasible")
     tables_infeasible(infeasible, tables)
     tables_verification(reads, mixed, load_all(results, "verify"), infeasible, tables)
+    tables_status_totals({"reads": reads, "mixed": mixed, "writes": writes, "consistency": cons}, tables)
     if not load.empty:
         tables_load(load, tables)
     if not reads.empty:
@@ -510,9 +799,20 @@ def analyze(results: Path) -> list[Path]:
         tables_storage(storage, expressiveness, tables)
         figure_storage(storage, figs)
     if not mixed.empty:
-        figure_mixed(tables_mixed(mixed, tables, mixed_ops_by_scale(results)), figs)
+        tot = tables_mixed(mixed, tables, mixed_ops_by_scale(results))
+        figure_mixed(tot, figs)
+        gap = tables_phase_gap(reads, mixed, tables) if not reads.empty else None
+        summary_mixed(tot, tables, gap)
     if not cons.empty:
         tables_consistency(cons, tables)
+        summary_consistency(cons, tables)
+    if not reads.empty:
+        summary_checks(reads, tables)
+        summary_lookups(reads, tables)
+    if not writes.empty:
+        summary_writes(writes, tables, statement_timeout_s(results))
+    if not storage.empty and not load.empty:
+        summary_storage(storage, expressiveness, load, tables)
     return sorted(tables.glob("*.md")) + sorted(figs.glob("*.png"))
 
 
