@@ -39,6 +39,26 @@
       "status": "completed",
       "finished_at": "2026-11-28T00:20:57.462561+00:00",
       "detail": ""
+    },
+    "L_shallow_wide": {
+      "status": "completed",
+      "finished_at": "2026-11-28T00:46:44.882701+00:00",
+      "detail": ""
+    },
+    "L_deep_narrow": {
+      "status": "completed",
+      "finished_at": "2026-11-28T01:36:36.329052+00:00",
+      "detail": ""
+    },
+    "L_cyclic": {
+      "status": "infeasible",
+      "finished_at": "2026-11-28T11:36:36.651249+00:00",
+      "detail": ""
+    },
+    "L_diamond_heavy": {
+      "status": "completed",
+      "finished_at": "2026-11-28T14:52:53.792635+00:00",
+      "detail": ""
     }
   },
   "segments": [
@@ -64,6 +84,18 @@
         "battery_percent": 94,
         "free_commit_gb": 52.56,
         "free_ram_gb": 15.39
+      }
+    },
+    {
+      "started_at": "2026-11-28T00:21:34.229054+00:00",
+      "resume": true,
+      "power": {
+        "on_ac": true,
+        "power_scheme": "Balanced",
+        "cpu_load_percent": 4,
+        "battery_percent": 97,
+        "free_commit_gb": 52.81,
+        "free_ram_gb": 15.77
       }
     }
   ]

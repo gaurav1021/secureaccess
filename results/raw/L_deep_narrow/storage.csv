@@ -1,0 +1,15 @@
+scale,shape,table,rows,heap_bytes,index_bytes,total_bytes
+L,deep_narrow,public.entities,56500,3276800,4554752,7831552
+L,deep_narrow,public.groups,1500,139264,49152,188416
+L,deep_narrow,public.namespace_relations,-1,16384,16384,32768
+L,deep_narrow,public.namespace_rewrites,-1,16384,32768,49152
+L,deep_narrow,public.objects,40000,2457600,917504,3375104
+L,deep_narrow,public.relationship_tuples,96000,9437184,19587072,29024256
+L,deep_narrow,public.schema_migrations,-1,16384,16384,32768
+L,deep_narrow,public.schema_repeatables,-1,16384,16384,32768
+L,deep_narrow,public.users,15000,827392,352256,1179648
+L,deep_narrow,rbac.permissions,48598,2973696,3997696,6971392
+L,deep_narrow,rbac.role_permissions,735738,32612352,63389696,96002048
+L,deep_narrow,rbac.roles,12591,704512,835584,1540096
+L,deep_narrow,rbac.user_roles,145460,6479872,11436032,17915904
+L,deep_narrow,rebac_closure.closure,32373214,1950629888,5308088320,7258718208
