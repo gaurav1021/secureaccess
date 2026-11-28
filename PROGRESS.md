@@ -1,5 +1,83 @@
 # SecureAccess — Progress Log
 
+## 2026-11-28 — Phase 7: full benchmark run (S, M, L, XL)
+
+All 16 configurations (4 scales × 4 shapes) ran with the approved `full` profile (CLAUDE.md 11.3), in order S, M, L, XL, one harness invocation per scale. None needed `--resume`, and every scale exited with code 0. The results were committed after each scale: S `fee5251`, M `dd8ee8d`, L `17144b5`, XL `32a891c`.
+
+### Run
+| Scale | Wall time (local) | Configurations |
+|---|---|---|
+| S | 2026-11-27 14:08–14:42 (34 min) | 4 completed |
+| M | 14:43–18:21 (3 h 38 min; M_cyclic 2 h 26 min) | 4 completed |
+| L | 18:21–08:53 (14 h 32 min; L_cyclic 10 h) | 3 completed, L_cyclic infeasible (configuration time cap) |
+| XL | 2026-11-28 08:53–17:31 (8 h 38 min; XL_cyclic 6 h 17 min) | 4 completed |
+
+- Every run was on mains power, Balanced power plan, with the tuned server (CLAUDE.md 11.1); `env.json` records each scale's invocation.
+- **The `git.dirty` flag in env.json is true** for every run. It comes from `git status --porcelain`, which lists untracked files. No tracked file under `secureaccess/`, `sql/`, `scripts/` or `tests/` changed between the harness commit `0a4afb4` and `32a891c`. So every scale ran on the committed harness; the flag reflects the untracked `report/` and `scripts/make_report_figures.py` and the results not yet committed.
+
+### Correctness (results/tables/verification.md)
+- **Oracle comparison:** 548,145 read-phase checks and 257,275 mixed-phase checks (including checks run while a write was pending) were compared with their oracle labels. **0 mismatches.**
+- **No operation ended with status `error`.**
+- **Full-state verification (`diff()` against a full rebuild):**
+  - ok wherever it ran.
+  - **Skipped** (build longer than the approved 1,800 s verification limit): closure at L_deep_narrow (build 1,833 s), L_diamond_heavy (2,008 s) and XL_shallow_wide (2,167 s). Their checks were still compared with the oracle.
+  - **Not run:** RBAC at L_cyclic, because the configuration stopped at its time cap before the verify phase.
+  - **Not built:** the five infeasible builds below.
+
+### Infeasible results (measured; results/tables/infeasible.md)
+- **Builds cancelled at the reduced 30-minute cap and rolled back.** Rows built are inserts into the derived table, counted from `n_tup_ins`:
+
+  | Configuration | Strategy | Rows built | Rows/s |
+  |---|---|---|---|
+  | L_cyclic | closure | 27,814,562 | 15,452 |
+  | XL_deep_narrow | closure | 29,475,333 | 16,375 |
+  | XL_diamond_heavy | closure | 30,925,746 | 17,181 |
+  | XL_cyclic | closure | 25,328,026 | 14,068 |
+  | XL_cyclic | RBAC | 0 final rows; 1,538,808 rows staged in its temp tables | — |
+
+- **L_cyclic configuration:** the 10 h configuration cap was reached during the 100:1 mixed ratio.
+  - Data kept: reads, lookups and expands, writes, the 1000:1 ratio for A and RBAC, and RBAC's 100:1 ratio.
+  - A's 100:1 ratio is partial (496 operations).
+  - The 10:1 and 1:1 ratios, the consistency experiment, the plans and the verification did not run.
+- No disk cap was reached.
+
+### Recorded statuses other than ok (results, not failures)
+- **Strategy A, XL_cyclic: `depth_limit`.**
+  - The realized shortest paths in this graph reach 76 tuple edges, and the workload spreads its allows over all realized depths.
+  - Checks whose path exceeds max depth 32 raise A's documented "exceeded max depth (result indeterminate)" error. A returned no wrong answers.
+  - Reads: 855 of 3,000 checks (828 allows at depths 33–76, plus 27 denies whose search reached depth 32), and 60 of 75 expands.
+  - Mixed phase: 980 checks.
+- **Strategy A, XL_cyclic lookups:**
+  - 1 returned an answer and 1 hit the depth limit.
+  - 20 timed out at 30 s, and the remaining 128 were skipped after 20 timeouts (11.3.2).
+- **Write timeouts (30 s), 11 in total.** Each timed-out "do" rolled back, so no undo was needed. In each configuration below, the timeouts are repetitions of one write:
+  - Closure `remove_member` (delete-and-rederive): M_shallow_wide 2 of 3 repetitions, M_diamond_heavy 3 of 3, L_shallow_wide 1 of 3.
+  - Closure `revoke_group_folder`: L_diamond_heavy 3 of 3 (a group's owner grant on a folder).
+  - RBAC `remove_member` at L_cyclic: 2 different member pairs, both in repetition 3.
+- **Mixed-phase write timeouts:** closure `remove_member` at M_diamond_heavy (1:1) and closure `revoke_group_folder` at L_diamond_heavy (1:1), one each.
+
+### Totals (raw files)
+| Phase | Operations | Statuses other than ok |
+|---|---|---|
+| reads (checks + lookups + expands) | 629,400 | depth_limit 916, timeout 20, skipped_after_timeouts 128 |
+| mixed | 302,927 | depth_limit 980, timeout 2 |
+| writes | 155,389 | timeout 11 |
+| consistency | 412,920 | none |
+
+### Analysis fixes found while checking the results (`secureaccess/analysis.py`)
+- **verification.md:** counts are printed as integers. A `not_compared` column gives the checks that returned no answer, by status.
+- **infeasible.md:** the columns now say what each time measures. `config_elapsed_s` is the time since the configuration started; for the RBAC row at XL_cyclic it includes the closure's 1,800 s attempt. The measured progress of each cancelled build is parsed from the raw detail: build time, cap and cap kind, rows built, rows per second and rows staged.
+- **mixed.md and crossover.md:**
+  - A sequence is ranked only when it is complete: it ran all of the profile's operations and none returned a status other than ok. This excludes L_cyclic A 100:1 (partial), the XL_cyclic A sequences (depth_limit), and M_diamond_heavy and L_diamond_heavy closure 1:1 (one write timeout each).
+  - "Ranking changes" compares only the strategies complete at every ratio.
+  - The crossover figure plots complete sequences only.
+- `pytest`: **419 passed**.
+
+### Known issues and limitations for the report
+- **No closure or RBAC results at the infeasible builds** (L_cyclic closure; XL deep_narrow, diamond_heavy and cyclic closure; XL_cyclic RBAC). At XL_cyclic only Strategy A ran.
+- **XL counts are reduced:** 1,000 checks × 3, 50 lookups, 25 expands, 25 write pairs per type, 1,002 mixed operations per ratio (approved).
+- **Strategy A's latency percentiles at XL_cyclic** cover only the checks that completed (depth ≤ 32).
+
 ## 2026-11-27 — Phase 7 preparation: approved plan, build caps, oracle labels in the mixed phase
 
 The user approved the Phase 7 plan with changes. The parameters are recorded in CLAUDE.md 11.3 and the `full` profile in `secureaccess/benchmark.py`.

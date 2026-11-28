@@ -70,6 +70,10 @@ def load_all(results: Path, name: str) -> pd.DataFrame:
 # --- formatting --------------------------------------------------------------------
 
 def _fmt(v: object) -> str:
+    if v is pd.NA or v is None:
+        return ""
+    if isinstance(v, (int, np.integer)) and not isinstance(v, bool):
+        return f"{int(v):,}"
     if isinstance(v, float):
         if np.isnan(v):
             return ""
@@ -186,24 +190,74 @@ def tables_storage(storage: pd.DataFrame, expressiveness: pd.DataFrame, out: Pat
         ], piv)
 
 
-def tables_mixed(mixed: pd.DataFrame, out: Path) -> pd.DataFrame:
+def mixed_ops_by_scale(results: Path) -> dict[str, int]:
+    """The profile's mixed_ops per scale, from env.json (base value plus scale overrides)."""
+    env_path = results / "env.json"
+    if not env_path.exists():
+        return {}
+    profile = json.loads(env_path.read_text(encoding="utf-8")).get("profile", {})
+    base = profile.get("mixed_ops")
+    over = profile.get("scale_overrides", {})
+    return {s: int(over.get(s, {}).get("mixed_ops", base)) for s in SCALE_ORDER if base is not None}
+
+
+def _ranking_changes(done: pd.DataFrame) -> bool | str:
+    """Whether the order of the strategies that have a complete sequence at every ratio differs
+    between ratios. A strategy missing at some ratio is left out rather than counted as a change."""
+    ratios = sorted(set(done.ratio))
+    if len(ratios) < 2:
+        return "n/a"
+    common = set.intersection(*(set(done[done.ratio == r].strategy) for r in ratios))
+    if len(common) < 2:
+        return "n/a"
+    orders = {tuple(done[(done.ratio == r) & done.strategy.isin(common)].sort_values("total_s").strategy) for r in ratios}
+    return len(orders) > 1
+
+
+def tables_mixed(mixed: pd.DataFrame, out: Path, expected_ops: dict[str, int] | None = None) -> pd.DataFrame:
+    """Total time per (scale, shape, ratio, strategy) sequence. A sequence is `complete` when it ran
+    all of the profile's mixed_ops operations (a configuration stopped by its time cap leaves a partial
+    one) and every operation returned ok (a depth_limit or timeout ends that operation early, so its
+    time is not comparable). Only complete sequences are ranked and used for the crossover."""
+    expected_ops = expected_ops or {}
+    body = mixed[mixed.kind.isin(["read", "write"])]
     tot = (mixed.groupby(["scale", "shape", "ratio", "strategy"], observed=True)
            .agg(ops=("ms", "size"), total_s=("ms", lambda s: s.sum() / 1000),
                 not_ok=("status", lambda s: int((s != "ok").sum())))
            .reset_index())
+    body_ops = body.groupby(["scale", "shape", "ratio", "strategy"], observed=True).size()
+    tot["ran_all_ops"] = [bool(body_ops.get((r.scale, r.shape, r.ratio, r.strategy), 0)
+                               >= expected_ops.get(str(r.scale), 0)) for r in tot.itertuples()]
+    tot["complete"] = tot.ran_all_ops & (tot.not_ok == 0)
     tot["ops_per_s"] = tot.ops / tot.total_s
-    tot["rank"] = tot.groupby(["scale", "shape", "ratio"], observed=True).total_s.rank(method="min").astype(int)
+    ranked = tot[tot.complete]
+    rank = ranked.groupby(["scale", "shape", "ratio"], observed=True).total_s.rank(method="min").astype(int)
+    tot["rank"] = pd.Series(rank, dtype="Int64").reindex(tot.index)
     tot["ratio"] = tot.ratio.map(lambda r: f"{r}:1")
     write_table(out, "mixed", "Mixed read:write workloads (total client-side time per sequence)", [
-        "rank 1 = fastest strategy at that ratio. Write slots alternate the do and undo of a pair.",
+        "rank 1 = fastest strategy at that ratio, among complete sequences only. "
+        "Write slots alternate the do and undo of a pair; ops includes a final undo (write_tail) "
+        "when the sequence ended with a write pending.",
+        "complete: the sequence ran all of the profile's operations (ran_all_ops) and none returned "
+        "a status other than ok. Incomplete sequences are listed but not ranked.",
     ], tot)
     cross = []
     for (scale, shape), g in tot.groupby(["scale", "shape"], observed=True):
-        order = {ratio: " < ".join(str(s) for s in gg.sort_values("total_s").strategy) for ratio, gg in g.groupby("ratio")}
+        done = g[g.complete]
+        order = {ratio: " < ".join(str(s) for s in gg.sort_values("total_s").strategy) for ratio, gg in done.groupby("ratio")}
+        excluded = sorted(f"{r.strategy} {r.ratio}" for r in g[~g.complete].itertuples())
         cross.append({"scale": scale, "shape": shape,
                       **{f"ranking {r}": o for r, o in sorted(order.items(), key=lambda kv: -int(kv[0].split(":")[0]))},
-                      "ranking changes": len(set(order.values())) > 1})
-    write_table(out, "crossover", "Strategy ranking per read:write ratio (fastest first)", [], pd.DataFrame(cross))
+                      "ranking changes": _ranking_changes(done),
+                      "excluded (incomplete)": ", ".join(excluded)})
+    cols = ["scale", "shape"] + [f"ranking {r}:1" for r in (1000, 100, 10, 1)] + ["ranking changes", "excluded (incomplete)"]
+    cross_df = pd.DataFrame(cross)
+    write_table(out, "crossover", "Strategy ranking per read:write ratio (fastest first)", [
+        "Complete sequences only (see mixed.md). A ranking lists only the strategies with a complete "
+        "sequence at that ratio; strategies not built within their caps are absent.",
+        "ranking changes: the order of the strategies complete at every ratio differs between ratios "
+        "(n/a when fewer than two strategies are complete at every ratio).",
+    ], cross_df[[c for c in cols if c in cross_df]])
     return tot
 
 
@@ -229,23 +283,63 @@ def tables_consistency(cons: pd.DataFrame, out: Path) -> None:
     ], pd.DataFrame(rows))
 
 
+def _build_progress(detail: object) -> dict[str, object]:
+    """Measured progress of a cancelled build, from the JSON detail benchmark.phase_load records."""
+    try:
+        d = json.loads(str(detail))
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    staged = {k: v for k, v in d.get("rows_inserted_by_table", {}).items() if k.startswith("pg_temp.")}
+    return {"build_elapsed_s": d.get("elapsed_s"), "cap_s": d.get("cap_s"),
+            "cap_kind": "reduced" if str(d.get("cap_kind", "")).startswith("reduced") else "standard",
+            "rows_built": d.get("rows_built"), "rows_per_s": d.get("rows_per_s"),
+            "rows_staged": sum(staged.values()) if staged else 0}
+
+
 def tables_infeasible(infeasible: pd.DataFrame, out: Path) -> None:
+    if infeasible.empty:
+        write_table(out, "infeasible", "Infeasible runs (a cap was exceeded)", [],
+                    pd.DataFrame({"note": ["no cap was exceeded"]}))
+        return
+    t = infeasible[["scale", "shape", "scope", "strategy", "phase", "reason", "elapsed_s", "max_db_bytes"]].copy()
+    t = t.rename(columns={"elapsed_s": "config_elapsed_s"})
+    progress = pd.DataFrame([_build_progress(d) if s == "strategy" else {}
+                             for s, d in zip(infeasible.scope, infeasible.detail)], index=t.index)
+    for col in ("build_elapsed_s", "cap_s", "cap_kind", "rows_built", "rows_per_s", "rows_staged"):
+        t[col] = progress[col] if col in progress else ""
+    for col in ("cap_s", "rows_built", "rows_staged"):
+        t[col] = pd.array(pd.to_numeric(t[col], errors="coerce").round(), dtype="Int64")
+    t["max_db_GB"] = t.pop("max_db_bytes") / 2**30
     write_table(out, "infeasible", "Infeasible runs (a cap was exceeded)", [
-        "scope=strategy: that strategy could not be built within the caps; the others ran.",
+        "scope=strategy: that strategy could not be built within its cap; the others ran.",
         "scope=config: the configuration stopped at this phase; earlier phases' data is kept.",
-    ], infeasible[["scale", "shape", "scope", "strategy", "phase", "reason", "elapsed_s", "max_db_bytes"]]
-       if not infeasible.empty else pd.DataFrame({"note": ["no cap was exceeded"]}))
+        "config_elapsed_s: time since the configuration started when the cap was hit.",
+        "build_elapsed_s, rows_built, rows_per_s: measured progress of the cancelled build (rolled back). "
+        "rows_built counts rows inserted into the strategy's derived tables "
+        "(pg_stat_all_tables.n_tup_ins, which includes rolled-back inserts); rows_staged counts rows in "
+        "the build's temporary staging tables. These are measurements, not projections.",
+        "cap_kind: reduced = the approved 30-minute attempt for builds that planning probes projected "
+        "far above the standard cap (CLAUDE.md 11.3).",
+    ], t)
 
 
 def _compared(df: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
     """Per key: checks run, checks completed and compared with the oracle label, and mismatches."""
     if df.empty or "correct" not in df:
-        return pd.DataFrame(columns=keys + ["run", "compared", "mismatches"])
+        return pd.DataFrame(columns=keys + ["run", "compared", "mismatches", "not_compared"])
     d = df.assign(compared=df.correct.astype(str).isin(["True", "False"]),
                   mismatch=df.correct.astype(str) == "False")
-    return (d.groupby(keys, observed=True)
-             .agg(run=("correct", "size"), compared=("compared", "sum"), mismatches=("mismatch", "sum"))
-             .reset_index())
+    t = (d.groupby(keys, observed=True)
+          .agg(run=("correct", "size"), compared=("compared", "sum"), mismatches=("mismatch", "sum"))
+          .reset_index())
+    # checks with no answer to compare, by status (depth_limit, timeout, skipped_after_timeouts, ...)
+    missing = d[~d.compared].groupby(keys + ["status"], observed=True).size()
+    t["not_compared"] = [", ".join(f"{s}={n}" for (*k, s), n in missing.items()
+                                   if tuple(str(x) for x in k) == tuple(str(getattr(r, c)) for c in keys))
+                         for r in t.itertuples()]
+    return t
 
 
 def tables_verification(reads: pd.DataFrame, mixed: pd.DataFrame, verify: pd.DataFrame,
@@ -272,10 +366,17 @@ def tables_verification(reads: pd.DataFrame, mixed: pd.DataFrame, verify: pd.Dat
     for (sc, sh, st), text in status.items():          # strategies that never ran a check
         if not ((t["scale"].astype(str) == sc) & (t["shape"].astype(str) == sh) & (t["strategy"].astype(str) == st)).any():
             t.loc[len(t)] = {"scale": sc, "shape": sh, "strategy": st, "full_state_verification": text}
+    for col in ("run_reads", "compared_reads", "mismatches_reads", "run_mixed", "compared_mixed", "mismatches_mixed"):
+        t[col] = pd.array(t[col], dtype="Int64")
+    t = t.fillna({"not_compared_reads": "", "not_compared_mixed": ""})
+    t = t[keys + ["run_reads", "compared_reads", "mismatches_reads", "not_compared_reads",
+                  "run_mixed", "compared_mixed", "mismatches_mixed", "not_compared_mixed", "full_state_verification"]]
     write_table(out, "verification", "Correctness evidence", [
         "compared: completed checks whose answer was compared with the oracle's label "
         "(mixed phase: the label for the state the check ran on, including a pending write).",
         "mismatches: compared checks whose answer differed from the oracle's.",
+        "not_compared: checks that returned no answer, by status (depth_limit = Strategy A's documented "
+        "max-depth error; the result is indeterminate, not wrong).",
         "full_state_verification: diff() of the stored derived state against a full recomputation, "
         "after all phases; skipped where the build took longer than the profile's verify_max_build_s.",
     ], t)
@@ -352,7 +453,7 @@ def figure_mixed(tot: pd.DataFrame, figs: Path) -> None:
         shapes = [s for s in SHAPE_ORDER if s in set(gs["shape"])]
         fig, axes = _grid(len(shapes))
         for ax, shape in zip(axes, shapes):
-            g = gs[gs["shape"] == shape].copy()
+            g = gs[(gs["shape"] == shape) & gs.complete].copy()     # complete sequences only (see mixed.md)
             g["reads_per_write"] = g.ratio.map(lambda r: int(r.split(":")[0]))
             for strategy, gg in g.groupby("strategy", observed=True):
                 gg = gg.sort_values("reads_per_write")
@@ -409,7 +510,7 @@ def analyze(results: Path) -> list[Path]:
         tables_storage(storage, expressiveness, tables)
         figure_storage(storage, figs)
     if not mixed.empty:
-        figure_mixed(tables_mixed(mixed, tables), figs)
+        figure_mixed(tables_mixed(mixed, tables, mixed_ops_by_scale(results)), figs)
     if not cons.empty:
         tables_consistency(cons, tables)
     return sorted(tables.glob("*.md")) + sorted(figs.glob("*.png"))
