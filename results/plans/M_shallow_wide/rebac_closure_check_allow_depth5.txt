@@ -1,0 +1,42 @@
+-- rebac_closure check_allow_depth5: status=ok 
+
+duration: 0.045 ms  plan:
+Query Text: NOT EXISTS (SELECT 1
+                     FROM public.namespace_relations AS nr
+                    WHERE nr.object_type = p_object_type
+                      AND nr.relation = p_relation)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.044..0.044 rows=1.00 loops=1)
+  Buffers: shared hit=2
+  InitPlan 1
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.042..0.042 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'document'::text) AND (relation = 'viewer'::text))
+          Heap Fetches: 1
+          Index Searches: 1
+          Buffers: shared hit=2
+
+duration: 0.934 ms  plan:
+Query Text: SELECT rebac_closure._require_relation(p_object_type, p_permission)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.933..0.933 rows=1.00 loops=1)
+  Buffers: shared hit=132
+
+duration: 0.100 ms  plan:
+Query Text: EXISTS (SELECT 1
+                     FROM rebac_closure.closure AS c
+                    WHERE c.user_id = p_user_id
+                      AND c.permission = p_permission
+                      AND c.object_type = p_object_type
+                      AND c.object_id = p_object_id)
+Result  (cost=1.55..1.56 rows=1 width=1) (actual time=0.099..0.099 rows=1.00 loops=1)
+  Buffers: shared hit=6 dirtied=1
+  InitPlan 1
+    ->  Index Only Scan using closure_object_ix on closure c  (cost=0.42..1.55 rows=1 width=0) (actual time=0.099..0.099 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'document'::text) AND (object_id = '4160'::bigint) AND (permission = 'viewer'::text) AND (user_id = '989'::bigint))
+          Heap Fetches: 2
+          Index Searches: 1
+          Buffers: shared hit=6 dirtied=1
+
+duration: 1.656 ms  plan:
+Query Text: SELECT rebac_closure.check($1, $2, $3, $4)
+Query Parameters: $1 = '989', $2 = 'viewer', $3 = 'document', $4 = '4160'
+Result  (cost=0.00..0.26 rows=1 width=1) (actual time=1.654..1.654 rows=1.00 loops=1)
+  Buffers: shared hit=256 dirtied=1

@@ -1,0 +1,396 @@
+-- rebac_closure revoke_group_folder_undo: status=ok 
+
+duration: 0.002 ms  plan:
+Query Text: SELECT pg_advisory_xact_lock(7262330180120473135)
+Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.001..0.001 rows=1.00 loops=1)
+
+duration: 0.089 ms  plan:
+Query Text: SELECT rebac_closure._begin_write()
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.089..0.089 rows=1.00 loops=1)
+
+duration: 0.088 ms  plan:
+Query Text: NOT EXISTS (SELECT 1 FROM public.relationship_tuples AS t
+                    WHERE t.object_type = p_object_type AND t.object_id = p_object_id
+                      AND t.relation = p_relation AND t.subject_type = p_subject_type
+                      AND t.subject_id = p_subject_id
+                      AND t.subject_relation IS NOT DISTINCT FROM p_subject_relation
+                      AND t.valid_to IS NULL)
+Result  (cost=2.52..2.53 rows=1 width=1) (actual time=0.087..0.087 rows=1.00 loops=1)
+  Buffers: shared hit=4
+  InitPlan 1
+    ->  Index Only Scan using rt_active_uq on relationship_tuples t  (cost=0.29..2.52 rows=1 width=0) (actual time=0.086..0.086 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'folder'::text) AND (object_id = '1673'::bigint) AND (relation = 'viewer'::text) AND (subject_type = 'group'::text) AND (subject_id = '1571'::bigint))
+          Filter: (NOT (subject_relation IS DISTINCT FROM 'member'::text))
+          Heap Fetches: 1
+          Index Searches: 1
+          Buffers: shared hit=4
+
+duration: 7.451 ms  plan:
+Query Text: SELECT rebac_closure._scratch_reset()
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=7.449..7.450 rows=1.00 loops=1)
+  Buffers: shared hit=2402 dirtied=1
+
+duration: 4.471 ms  plan:
+Query Text: INSERT INTO pg_temp.rc_cand (user_id, permission, object_type, object_id)
+    SELECT DISTINCT u.user_id, a.node_rel, a.node_type, a.node_id
+      FROM rebac_closure._tuple_edges(p_object_type, p_object_id, p_relation,
+                                      p_subject_type, p_subject_id, p_subject_relation) AS e
+      CROSS JOIN LATERAL rebac_closure._ancestors(e.from_type, e.from_id, e.from_rel) AS a
+      CROSS JOIN LATERAL rebac_closure._users_of(e.to_type, e.to_id, e.to_rel) AS u
+Insert on rc_cand  (cost=1647.06..1723.06 rows=0 width=0) (actual time=4.467..4.470 rows=0.00 loops=1)
+  Buffers: shared hit=1748, local hit=3945 read=1 dirtied=22 written=24
+  ->  HashAggregate  (cost=1647.06..1723.06 rows=7600 width=80) (actual time=1.994..2.155 rows=1365.00 loops=1)
+        Group Key: ("*SELECT* 1".p_subject_id), anc.node_rel, anc.node_type, anc.node_id
+        Batches: 1  Memory Usage: 409kB
+        Buffers: shared hit=1746
+        ->  Nested Loop  (cost=1329.98..1532.68 rows=11438 width=80) (actual time=0.045..1.813 rows=1365.00 loops=1)
+              Buffers: shared hit=1746
+              ->  Nested Loop  (cost=1329.97..1344.24 rows=301 width=144) (actual time=0.028..0.999 rows=91.00 loops=1)
+                    Buffers: shared hit=835
+                    ->  Subquery Scan on "*SELECT* 1"  (cost=0.15..2.38 rows=1 width=144) (actual time=0.024..0.024 rows=1.00 loops=1)
+                          Buffers: shared hit=2
+                          ->  Index Only Scan using nw_uq on namespace_rewrites w  (cost=0.15..2.37 rows=1 width=144) (actual time=0.023..0.024 rows=1.00 loops=1)
+                                Index Cond: ((object_type = 'folder'::text) AND (relation = 'viewer'::text) AND (rewrite_kind = 'this'::text))
+                                Heap Fetches: 1
+                                Index Searches: 1
+                                Buffers: shared hit=2
+                    ->  CTE Scan on anc  (cost=1329.82..1335.84 rows=301 width=72) (actual time=0.003..0.964 rows=91.00 loops=1)
+                          Storage: Memory  Maximum Storage: 21kB
+                          Buffers: shared hit=833
+                          CTE anc
+                            ->  Recursive Union  (cost=0.00..1329.82 rows=301 width=72) (actual time=0.002..0.951 rows=91.00 loops=1)
+                                  Storage: Memory  Maximum Storage: 37kB
+                                  Buffers: shared hit=833
+                                  ->  Result  (cost=0.00..0.01 rows=1 width=72) (actual time=0.000..0.000 rows=1.00 loops=1)
+                                  ->  Nested Loop  (cost=0.43..132.68 rows=30 width=46) (actual time=0.168..0.310 rows=31.00 loops=3)
+                                        Buffers: shared hit=833
+                                        ->  WorkTable Scan on anc a  (cost=0.00..0.20 rows=10 width=72) (actual time=0.000..0.001 rows=30.33 loops=3)
+                                        ->  Append  (cost=0.43..13.22 rows=3 width=47) (actual time=0.007..0.010 rows=1.02 loops=91)
+                                              Buffers: shared hit=833
+                                              ->  Nested Loop  (cost=0.43..5.92 rows=1 width=21) (actual time=0.002..0.002 rows=0.00 loops=91)
+                                                    Buffers: shared hit=278
+                                                    ->  Index Scan using rt_active_reverse_ix on relationship_tuples t  (cost=0.29..3.54 rows=1 width=21) (actual time=0.002..0.002 rows=0.00 loops=91)
+                                                          Index Cond: ((subject_type = a.node_type) AND (subject_id = a.node_id))
+                                                          Filter: (((a.node_rel IS NULL) AND (subject_relation IS NULL) AND (a.node_type = 'user'::text)) OR (subject_relation = a.node_rel))
+                                                          Rows Removed by Filter: 1
+                                                          Index Searches: 91
+                                                          Buffers: shared hit=278
+                                                    ->  Index Only Scan using nw_uq on namespace_rewrites w_1  (cost=0.15..2.37 rows=1 width=64) (never executed)
+                                                          Index Cond: ((object_type = t.object_type) AND (relation = t.relation) AND (rewrite_kind = 'this'::text))
+                                                          Heap Fetches: 0
+                                                          Index Searches: 0
+                                              ->  Index Only Scan using nw_uq on namespace_rewrites w_2  (cost=0.15..2.38 rows=1 width=72) (actual time=0.002..0.002 rows=0.00 loops=91)
+                                                    Index Cond: ((object_type = a.node_type) AND (rewrite_kind = 'computed_userset'::text) AND (computed_relation = a.node_rel))
+                                                    Heap Fetches: 0
+                                                    Index Searches: 91
+                                                    Buffers: shared hit=91
+                                              ->  Nested Loop  (cost=0.43..4.91 rows=1 width=47) (actual time=0.002..0.005 rows=1.02 loops=91)
+                                                    Buffers: shared hit=464
+                                                    ->  Index Scan using rt_active_reverse_ix on relationship_tuples t_1  (cost=0.29..2.51 rows=1 width=21) (actual time=0.002..0.002 rows=1.02 loops=91)
+                                                          Index Cond: ((subject_type = a.node_type) AND (subject_id = a.node_id) AND (subject_relation IS NULL))
+                                                          Index Searches: 91
+                                                          Buffers: shared hit=278
+                                                    ->  Index Only Scan using nw_uq on namespace_rewrites w_3  (cost=0.15..2.39 rows=1 width=96) (actual time=0.003..0.003 rows=1.00 loops=93)
+                                                          Index Cond: ((object_type = t_1.object_type) AND (rewrite_kind = 'tuple_to_userset'::text) AND (tupleset_relation = t_1.relation) AND (ttu_relation = a.node_rel))
+                                                          Heap Fetches: 93
+                                                          Index Searches: 93
+                                                          Buffers: shared hit=186
+              ->  Memoize  (cost=0.01..20.95 rows=38 width=8) (actual time=0.003..0.008 rows=15.00 loops=91)
+                    Cache Key: "*SELECT* 1".p_subject_id, "*SELECT* 1".p_subject_relation, "*SELECT* 1".p_subject_type
+                    Cache Mode: binary
+                    Hits: 0  Misses: 91  Evictions: 90  Overflows: 0  Memory Usage: 1kB
+                    Buffers: shared hit=911
+                    ->  Append  (cost=0.00..20.94 rows=38 width=8) (actual time=0.003..0.007 rows=15.00 loops=91)
+                          Buffers: shared hit=911
+                          ->  Result  (cost=0.00..0.01 rows=1 width=8) (actual time=0.000..0.000 rows=0.00 loops=91)
+                                One-Time Filter: (("*SELECT* 1".p_subject_relation IS NULL) AND ("*SELECT* 1".p_subject_type = 'user'::text))
+                          ->  Result  (cost=0.43..20.73 rows=37 width=8) (actual time=0.003..0.006 rows=15.00 loops=91)
+                                One-Time Filter: ("*SELECT* 1".p_subject_relation IS NOT NULL)
+                                Buffers: shared hit=911
+                                ->  Index Only Scan using closure_object_ix on closure c  (cost=0.43..20.73 rows=37 width=8) (actual time=0.002..0.004 rows=15.00 loops=91)
+                                      Index Cond: ((object_type = "*SELECT* 1".p_subject_type) AND (object_id = "*SELECT* 1".p_subject_id) AND (permission = "*SELECT* 1".p_subject_relation))
+                                      Heap Fetches: 637
+                                      Index Searches: 91
+                                      Buffers: shared hit=911
+
+duration: 0.017 ms  plan:
+Query Text: SELECT t.tuple_id, t.valid_from
+                                          FROM public.relationship_tuples AS t
+     WHERE t.object_type = p_object_type
+       AND t.object_id = p_object_id
+       AND t.relation = p_relation
+       AND t.subject_type = p_subject_type
+       AND t.subject_id = p_subject_id
+       AND t.subject_relation IS NOT DISTINCT FROM p_subject_relation
+       AND t.valid_to IS NULL
+       FOR UPDATE
+LockRows  (cost=0.29..2.53 rows=1 width=22) (actual time=0.016..0.016 rows=1.00 loops=1)
+  Buffers: shared hit=4
+  ->  Index Scan using rt_active_uq on relationship_tuples t  (cost=0.29..2.52 rows=1 width=22) (actual time=0.013..0.013 rows=1.00 loops=1)
+        Index Cond: ((object_type = 'folder'::text) AND (object_id = '1673'::bigint) AND (relation = 'viewer'::text) AND (subject_type = 'group'::text) AND (subject_id = '1571'::bigint))
+        Filter: ((valid_to IS NULL) AND (NOT (subject_relation IS DISTINCT FROM 'member'::text)))
+        Index Searches: 1
+        Buffers: shared hit=3
+
+duration: 0.043 ms  plan:
+Query Text: UPDATE public.relationship_tuples SET valid_to = now() WHERE tuple_id = v_tuple_id
+Update on relationship_tuples  (cost=0.29..2.51 rows=0 width=0) (actual time=0.042..0.042 rows=0.00 loops=1)
+  Buffers: shared hit=11
+  ->  Index Scan using relationship_tuples_pk on relationship_tuples  (cost=0.29..2.51 rows=1 width=14) (actual time=0.005..0.005 rows=1.00 loops=1)
+        Index Cond: (tuple_id = '18965'::bigint)
+        Index Searches: 1
+        Buffers: shared hit=3
+
+duration: 0.661 ms  plan:
+Query Text: 
+        INSERT INTO pg_temp.rc_node (object_type, object_id, permission)
+        SELECT DISTINCT d.object_type, d.object_id, d.permission
+          FROM pg_temp.rc_cand AS d
+    
+Insert on rc_node  (cost=34.89..36.25 rows=0 width=0) (actual time=0.660..0.660 rows=0.00 loops=1)
+  Buffers: shared hit=2, local hit=193 read=1 dirtied=3 written=2
+  ->  HashAggregate  (cost=34.89..36.25 rows=136 width=23) (actual time=0.326..0.336 rows=91.00 loops=1)
+        Group Key: d.object_type, d.object_id, d.permission
+        Batches: 1  Memory Usage: 40kB
+        Buffers: local hit=11
+        ->  Seq Scan on rc_cand d  (cost=0.00..24.65 rows=1365 width=23) (actual time=0.005..0.098 rows=1365.00 loops=1)
+              Buffers: local hit=11
+
+duration: 1.829 ms  plan:
+Query Text: 
+        INSERT INTO pg_temp.rc_edge (object_type, object_id, permission, next_type, next_id, next_rel)
+        SELECT n.object_type, n.object_id, n.permission, e.next_type, e.next_id, e.next_rel
+          FROM pg_temp.rc_node AS n
+         CROSS JOIN LATERAL rebac_closure._edges(n.object_type, n.object_id, n.permission) AS e
+    
+Insert on rc_edge  (cost=0.43..1327.78 rows=0 width=0) (actual time=1.828..1.829 rows=0.00 loops=1)
+  Buffers: shared hit=1324 dirtied=1, local hit=298 dirtied=3 written=6
+  ->  Nested Loop  (cost=0.43..1327.78 rows=273 width=69) (actual time=0.043..1.271 rows=295.00 loops=1)
+        Buffers: shared hit=1324 dirtied=1, local hit=1
+        ->  Seq Scan on rc_node n  (cost=0.00..1.91 rows=91 width=23) (actual time=0.006..0.011 rows=91.00 loops=1)
+              Buffers: local hit=1
+        ->  Append  (cost=0.43..14.54 rows=3 width=46) (actual time=0.006..0.013 rows=3.24 loops=91)
+              Buffers: shared hit=1324 dirtied=1
+              ->  Nested Loop  (cost=0.43..4.89 rows=1 width=20) (actual time=0.005..0.005 rows=0.55 loops=91)
+                    Buffers: shared hit=391 dirtied=1
+                    ->  Index Only Scan using nw_uq on namespace_rewrites w  (cost=0.15..2.37 rows=1 width=64) (actual time=0.001..0.001 rows=1.00 loops=91)
+                          Index Cond: ((object_type = n.object_type) AND (relation = n.permission) AND (rewrite_kind = 'this'::text))
+                          Heap Fetches: 91
+                          Index Searches: 91
+                          Buffers: shared hit=182
+                    ->  Index Only Scan using rt_active_uq on relationship_tuples t  (cost=0.29..2.51 rows=1 width=33) (actual time=0.004..0.004 rows=0.55 loops=91)
+                          Index Cond: ((object_type = n.object_type) AND (object_id = n.object_id) AND (relation = n.permission))
+                          Filter: ((subject_relation IS NOT NULL) OR (subject_type = 'user'::text))
+                          Heap Fetches: 26
+                          Index Searches: 91
+                          Buffers: shared hit=209 dirtied=1
+              ->  Index Only Scan using nw_uq on namespace_rewrites w_1  (cost=0.15..2.37 rows=1 width=72) (actual time=0.001..0.001 rows=1.00 loops=91)
+                    Index Cond: ((object_type = n.object_type) AND (relation = n.permission) AND (rewrite_kind = 'computed_userset'::text))
+                    Heap Fetches: 91
+                    Index Searches: 91
+                    Buffers: shared hit=182
+              ->  Nested Loop  (cost=0.58..7.27 rows=1 width=45) (actual time=0.005..0.006 rows=1.69 loops=91)
+                    Buffers: shared hit=751
+                    ->  Nested Loop  (cost=0.43..4.89 rows=1 width=45) (actual time=0.004..0.005 rows=1.69 loops=91)
+                          Join Filter: (w_2.tupleset_relation = t_1.relation)
+                          Rows Removed by Join Filter: 1
+                          Buffers: shared hit=443
+                          ->  Index Only Scan using nw_uq on namespace_rewrites w_2  (cost=0.15..2.37 rows=1 width=96) (actual time=0.001..0.001 rows=1.00 loops=91)
+                                Index Cond: ((object_type = n.object_type) AND (relation = n.permission) AND (rewrite_kind = 'tuple_to_userset'::text))
+                                Heap Fetches: 91
+                                Index Searches: 91
+                                Buffers: shared hit=182
+                          ->  Index Only Scan using rt_active_uq on relationship_tuples t_1  (cost=0.29..2.51 rows=1 width=26) (actual time=0.003..0.003 rows=2.41 loops=91)
+                                Index Cond: ((object_type = n.object_type) AND (object_id = n.object_id) AND (subject_relation IS NULL))
+                                Heap Fetches: 113
+                                Index Searches: 91
+                                Buffers: shared hit=261
+                    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=64) (actual time=0.001..0.001 rows=1.00 loops=154)
+                          Index Cond: ((object_type = t_1.subject_type) AND (relation = w_2.ttu_relation))
+                          Heap Fetches: 154
+                          Index Searches: 154
+                          Buffers: shared hit=308
+
+duration: 33.349 ms  plan:
+Query Text: 
+        INSERT INTO pg_temp.rc_base (user_id, permission, object_type, object_id)
+        SELECT d.user_id, d.permission, d.object_type, d.object_id
+          FROM pg_temp.rc_cand AS d
+          JOIN pg_temp.rc_edge AS e
+            ON e.object_type = d.object_type AND e.object_id = d.object_id AND e.permission = d.permission
+         WHERE e.next_rel IS NULL
+           AND e.next_id = d.user_id
+        UNION
+        SELECT d.user_id, d.permission, d.object_type, d.object_id
+          FROM pg_temp.rc_cand AS d
+          JOIN pg_temp.rc_edge AS e
+            ON e.object_type = d.object_type AND e.object_id = d.object_id AND e.permission = d.permission
+          JOIN rebac_closure.closure AS c
+            ON c.user_id = d.user_id AND c.permission = e.next_rel
+           AND c.object_type = e.next_type AND c.object_id = e.next_id
+         WHERE NOT EXISTS (SELECT 1 FROM pg_temp.rc_cand AS d2
+                            WHERE d2.user_id = d.user_id AND d2.permission = e.next_rel
+                              AND d2.object_type = e.next_type AND d2.object_id = e.next_id)
+    
+Insert on rc_base  (cost=3348.94..3350.40 rows=0 width=0) (actual time=33.344..33.348 rows=0.00 loops=1)
+  Buffers: shared hit=15852 dirtied=12, local hit=5279 dirtied=3 written=6
+  ->  Unique  (cost=3348.94..3350.40 rows=117 width=80) (actual time=32.637..32.680 rows=319.00 loops=1)
+        Buffers: shared hit=15852 dirtied=12, local hit=4958
+        ->  Sort  (cost=3348.94..3349.23 rows=117 width=80) (actual time=32.637..32.649 rows=335.00 loops=1)
+              Sort Key: d.user_id, d.permission, d.object_type, d.object_id
+              Sort Method: quicksort  Memory: 40kB
+              Buffers: shared hit=15852 dirtied=12, local hit=4958
+              ->  Append  (cost=0.29..3344.92 rows=117 width=80) (actual time=0.264..32.488 rows=335.00 loops=1)
+                    Buffers: shared hit=15852 dirtied=12, local hit=4958
+                    ->  Nested Loop  (cost=0.29..42.54 rows=2 width=31) (actual time=0.060..0.061 rows=0.00 loops=1)
+                          Buffers: local hit=89
+                          ->  Seq Scan on rc_edge e  (cost=0.00..5.95 rows=43 width=31) (actual time=0.007..0.018 rows=43.00 loops=1)
+                                Filter: (next_rel IS NULL)
+                                Rows Removed by Filter: 252
+                                Buffers: local hit=3
+                          ->  Memoize  (cost=0.29..0.88 rows=1 width=31) (actual time=0.001..0.001 rows=0.00 loops=43)
+                                Cache Key: e.object_type, e.object_id, e.permission, e.next_id
+                                Cache Mode: logical
+                                Hits: 0  Misses: 43  Evictions: 0  Overflows: 0  Memory Usage: 5kB
+                                Buffers: local hit=86
+                                ->  Index Only Scan using rc_cand_pkey on rc_cand d  (cost=0.28..0.87 rows=1 width=31) (actual time=0.001..0.001 rows=0.00 loops=43)
+                                      Index Cond: ((user_id = e.next_id) AND (permission = e.permission) AND (object_type = e.object_type) AND (object_id = e.object_id))
+                                      Heap Fetches: 0
+                                      Index Searches: 43
+                                      Buffers: local hit=86
+                    ->  Nested Loop Anti Join  (cost=52.67..3301.80 rows=115 width=31) (actual time=0.203..32.407 rows=335.00 loops=1)
+                          Buffers: shared hit=15852 dirtied=12, local hit=4869
+                          ->  Hash Join  (cost=52.39..3240.61 rows=158 width=53) (actual time=0.195..29.930 rows=1730.00 loops=1)
+                                Hash Cond: ((e_1.object_type = d_1.object_type) AND (e_1.object_id = d_1.object_id) AND (e_1.permission = d_1.permission) AND (c.user_id = d_1.user_id))
+                                Buffers: shared hit=15852 dirtied=12, local hit=14
+                                ->  Nested Loop  (cost=0.44..2981.22 rows=19756 width=53) (actual time=0.020..25.611 rows=59790.00 loops=1)
+                                      Buffers: shared hit=15852 dirtied=12, local hit=3
+                                      ->  Seq Scan on rc_edge e_1  (cost=0.00..5.95 rows=295 width=45) (actual time=0.003..0.022 rows=295.00 loops=1)
+                                            Buffers: local hit=3
+                                      ->  Memoize  (cost=0.44..14.31 rows=37 width=30) (actual time=0.005..0.074 rows=202.68 loops=295)
+                                            Cache Key: e_1.next_rel, e_1.next_type, e_1.next_id
+                                            Cache Mode: logical
+                                            Hits: 89  Misses: 206  Evictions: 0  Overflows: 0  Memory Usage: 1401kB
+                                            Buffers: shared hit=15852 dirtied=12
+                                            ->  Index Only Scan using closure_object_ix on closure c  (cost=0.43..14.30 rows=37 width=30) (actual time=0.006..0.087 rows=107.46 loops=206)
+                                                  Index Cond: ((object_type = e_1.next_type) AND (object_id = e_1.next_id) AND (permission = e_1.next_rel))
+                                                  Heap Fetches: 15622
+                                                  Index Searches: 163
+                                                  Buffers: shared hit=15852 dirtied=12
+                                ->  Hash  (cost=24.65..24.65 rows=1365 width=31) (actual time=0.167..0.167 rows=1365.00 loops=1)
+                                      Buckets: 2048  Batches: 1  Memory Usage: 102kB
+                                      Buffers: local hit=11
+                                      ->  Seq Scan on rc_cand d_1  (cost=0.00..24.65 rows=1365 width=31) (actual time=0.004..0.044 rows=1365.00 loops=1)
+                                            Buffers: local hit=11
+                          ->  Index Only Scan using rc_cand_pkey on rc_cand d2  (cost=0.28..0.38 rows=1 width=31) (actual time=0.001..0.001 rows=0.81 loops=1730)
+                                Index Cond: ((user_id = d_1.user_id) AND (permission = e_1.next_rel) AND (object_type = e_1.next_type) AND (object_id = e_1.next_id))
+                                Heap Fetches: 1395
+                                Index Searches: 1730
+                                Buffers: local hit=4855
+
+duration: 0.796 ms  plan:
+Query Text: 
+        INSERT INTO pg_temp.rc_reach (src_type, src_id, src_rel, dst_type, dst_id, dst_rel)
+        WITH RECURSIVE r (src_type, src_id, src_rel, dst_type, dst_id, dst_rel) AS (
+            SELECT n.object_type, n.object_id, n.permission, n.object_type, n.object_id, n.permission
+              FROM pg_temp.rc_node AS n
+            UNION
+            SELECT r.src_type, r.src_id, r.src_rel, e.next_type, e.next_id, e.next_rel
+              FROM r
+              JOIN pg_temp.rc_edge AS e
+                ON e.object_type = r.dst_type AND e.object_id = r.dst_id AND e.permission = r.dst_rel
+              JOIN pg_temp.rc_node AS n
+                ON n.object_type = e.next_type AND n.object_id = e.next_id AND n.permission = e.next_rel
+        )
+        SELECT r.src_type, r.src_id, r.src_rel, r.dst_type, r.dst_id, r.dst_rel FROM r
+    
+Insert on rc_reach  (cost=409.00..411.02 rows=0 width=0) (actual time=0.795..0.796 rows=0.00 loops=1)
+  Buffers: local hit=267 dirtied=4 written=6
+  ->  CTE Scan on r  (cost=409.00..411.02 rows=101 width=144) (actual time=0.012..0.248 rows=260.00 loops=1)
+        Storage: Memory  Maximum Storage: 37kB
+        Buffers: local hit=5
+        CTE r
+          ->  Recursive Union  (cost=0.00..409.00 rows=101 width=94) (actual time=0.010..0.210 rows=260.00 loops=1)
+                Storage: Memory  Maximum Storage: 47kB
+                Buffers: local hit=5
+                ->  Seq Scan on rc_node n  (cost=0.00..1.91 rows=91 width=46) (actual time=0.008..0.014 rows=91.00 loops=1)
+                      Buffers: local hit=1
+                ->  Hash Join  (cost=12.16..40.61 rows=1 width=94) (actual time=0.028..0.042 rows=57.33 loops=3)
+                      Hash Cond: ((r_1.dst_type = e.object_type) AND (r_1.dst_id = e.object_id) AND (r_1.dst_rel = e.permission))
+                      Buffers: local hit=4
+                      ->  WorkTable Scan on r r_1  (cost=0.00..18.20 rows=910 width=144) (actual time=0.000..0.003 rows=86.67 loops=3)
+                      ->  Hash  (cost=11.78..11.78 rows=22 width=45) (actual time=0.074..0.074 rows=93.00 loops=1)
+                            Buckets: 1024  Batches: 1  Memory Usage: 16kB
+                            Buffers: local hit=4
+                            ->  Hash Join  (cost=3.50..11.78 rows=22 width=45) (actual time=0.024..0.063 rows=93.00 loops=1)
+                                  Hash Cond: ((e.next_type = n_1.object_type) AND (e.next_id = n_1.object_id) AND (e.next_rel = n_1.permission))
+                                  Buffers: local hit=4
+                                  ->  Seq Scan on rc_edge e  (cost=0.00..5.95 rows=295 width=45) (actual time=0.006..0.016 rows=295.00 loops=1)
+                                        Buffers: local hit=3
+                                  ->  Hash  (cost=1.91..1.91 rows=91 width=23) (actual time=0.015..0.015 rows=91.00 loops=1)
+                                        Buckets: 1024  Batches: 1  Memory Usage: 14kB
+                                        Buffers: local hit=1
+                                        ->  Seq Scan on rc_node n_1  (cost=0.00..1.91 rows=91 width=23) (actual time=0.003..0.006 rows=91.00 loops=1)
+                                              Buffers: local hit=1
+
+duration: 2.842 ms  plan:
+Query Text: 
+        DELETE FROM rebac_closure.closure AS c
+         USING (SELECT d.user_id, d.permission, d.object_type, d.object_id
+                  FROM pg_temp.rc_cand AS d
+                EXCEPT
+                SELECT d.user_id, d.permission, d.object_type, d.object_id
+                  FROM pg_temp.rc_cand AS d
+                  JOIN pg_temp.rc_reach AS r
+                    ON r.src_type = d.object_type AND r.src_id = d.object_id AND r.src_rel = d.permission
+                  JOIN pg_temp.rc_base AS b
+                    ON b.user_id = d.user_id
+                   AND b.object_type = r.dst_type AND b.object_id = r.dst_id AND b.permission = r.dst_rel
+               ) AS x
+         WHERE c.user_id = x.user_id
+           AND c.permission = x.permission
+           AND c.object_type = x.object_type
+           AND c.object_id = x.object_id
+    
+Delete on closure c  (cost=135.35..497.36 rows=0 width=0) (actual time=2.840..2.842 rows=0.00 loops=1)
+  Buffers: shared hit=2795, local hit=28
+  ->  Nested Loop  (cost=135.35..497.36 rows=1 width=110) (actual time=1.141..2.712 rows=559.00 loops=1)
+        Buffers: shared hit=2236, local hit=28
+        ->  Subquery Scan on x  (cost=134.92..136.62 rows=136 width=184) (actual time=1.119..1.227 rows=559.00 loops=1)
+              Buffers: local hit=28
+              ->  HashSetOp Except  (cost=134.92..135.26 rows=136 width=80) (actual time=1.114..1.152 rows=559.00 loops=1)
+                    Buffers: local hit=28
+                    ->  Seq Scan on rc_cand d  (cost=0.00..24.65 rows=1365 width=31) (actual time=0.005..0.046 rows=1365.00 loops=1)
+                          Buffers: local hit=11
+                    ->  Hash Join  (cost=63.72..93.44 rows=318 width=31) (actual time=0.453..0.743 rows=1042.00 loops=1)
+                          Hash Cond: ((r.src_type = d_1.object_type) AND (r.src_id = d_1.object_id) AND (r.src_rel = d_1.permission) AND (b.user_id = d_1.user_id))
+                          Buffers: local hit=17
+                          ->  Hash Join  (cost=11.77..37.63 rows=368 width=31) (actual time=0.174..0.296 rows=1042.00 loops=1)
+                                Hash Cond: ((r.dst_type = b.object_type) AND (r.dst_id = b.object_id) AND (r.dst_rel = b.permission))
+                                Buffers: local hit=6
+                                ->  Seq Scan on rc_reach r  (cost=0.00..5.60 rows=260 width=45) (actual time=0.003..0.013 rows=260.00 loops=1)
+                                      Buffers: local hit=3
+                                ->  Hash  (cost=6.19..6.19 rows=319 width=31) (actual time=0.160..0.160 rows=319.00 loops=1)
+                                      Buckets: 1024  Batches: 1  Memory Usage: 30kB
+                                      Buffers: local hit=3
+                                      ->  Seq Scan on rc_base b  (cost=0.00..6.19 rows=319 width=31) (actual time=0.004..0.021 rows=319.00 loops=1)
+                                            Buffers: local hit=3
+                          ->  Hash  (cost=24.65..24.65 rows=1365 width=31) (actual time=0.274..0.274 rows=1365.00 loops=1)
+                                Buckets: 2048  Batches: 1  Memory Usage: 102kB
+                                Buffers: local hit=11
+                                ->  Seq Scan on rc_cand d_1  (cost=0.00..24.65 rows=1365 width=31) (actual time=0.017..0.059 rows=1365.00 loops=1)
+                                      Buffers: local hit=11
+        ->  Index Scan using closure_object_ix on closure c  (cost=0.43..2.65 rows=1 width=36) (actual time=0.002..0.002 rows=1.00 loops=559)
+              Index Cond: ((object_type = x.object_type) AND (object_id = x.object_id) AND (permission = x.permission) AND (user_id = x.user_id))
+              Index Searches: 559
+              Buffers: shared hit=2236
+
+duration: 0.002 ms  plan:
+Query Text: SELECT 0, v_tuples, 0::bigint, v_deleted
+Result  (cost=0.00..0.01 rows=1 width=24) (actual time=0.000..0.000 rows=1.00 loops=1)
+
+duration: 60.968 ms  plan:
+Query Text: SELECT * FROM rebac_closure.revoke_tuple($1, $2, $3, $4, $5, $6)
+Query Parameters: $1 = 'folder', $2 = '1673', $3 = 'viewer', $4 = 'group', $5 = '1571', $6 = 'member'
+Function Scan on revoke_tuple  (cost=0.25..10.25 rows=1000 width=24) (actual time=60.965..60.965 rows=1.00 loops=1)
+  Buffers: shared hit=24693 dirtied=14, local hit=10033 read=2 dirtied=35 written=44

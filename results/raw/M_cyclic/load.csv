@@ -1,0 +1,6 @@
+scale,shape,step,seconds,rows,status,detail
+M,cyclic,power_before,,,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 4, ""battery_percent"": 100, ""free_commit_gb"": 53.13, ""free_ram_gb"": 16.32}"
+M,cyclic,copy_load,0.372,9684,ok,entities=5459 seed=2662863821
+M,cyclic,build_rebac_closure,519.013,4409773,ok,
+M,cyclic,build_rbac,3.231,113970,ok,
+M,cyclic,vacuum_analyze,3.744,,ok,
