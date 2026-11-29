@@ -1,0 +1,44 @@
+-- rebac_cte revoke_group_folder_undo: status=ok 
+
+duration: 0.025 ms  plan:
+Query Text: SELECT t.tuple_id, t.valid_from
+                                          FROM public.relationship_tuples AS t
+     WHERE t.object_type = p_object_type
+       AND t.object_id = p_object_id
+       AND t.relation = p_relation
+       AND t.subject_type = p_subject_type
+       AND t.subject_id = p_subject_id
+       AND t.subject_relation IS NOT DISTINCT FROM p_subject_relation
+       AND t.valid_to IS NULL
+       FOR UPDATE
+LockRows  (cost=0.42..2.67 rows=1 width=22) (actual time=0.024..0.024 rows=1.00 loops=1)
+  Buffers: shared hit=5
+  ->  Index Scan using rt_active_uq on relationship_tuples t  (cost=0.42..2.66 rows=1 width=22) (actual time=0.017..0.017 rows=1.00 loops=1)
+        Index Cond: ((object_type = 'folder'::text) AND (object_id = '175275'::bigint) AND (relation = 'viewer'::text) AND (subject_type = 'group'::text) AND (subject_id = '163512'::bigint))
+        Filter: ((valid_to IS NULL) AND (NOT (subject_relation IS DISTINCT FROM 'member'::text)))
+        Index Searches: 1
+        Buffers: shared hit=4
+
+duration: 0.043 ms  plan:
+Query Text: UPDATE public.relationship_tuples SET valid_to = now() WHERE tuple_id = v_tuple_id
+Update on relationship_tuples  (cost=0.42..2.65 rows=0 width=0) (actual time=0.042..0.042 rows=0.00 loops=1)
+  Buffers: shared hit=12
+  ->  Index Scan using relationship_tuples_pk on relationship_tuples  (cost=0.42..2.65 rows=1 width=14) (actual time=0.004..0.005 rows=1.00 loops=1)
+        Index Cond: (tuple_id = '974436'::bigint)
+        Index Searches: 1
+        Buffers: shared hit=4
+
+duration: 0.604 ms  plan:
+Query Text: 
+    SELECT 0, public.tuple_revoke(p_object_type, p_object_id, p_relation,
+                                  p_subject_type, p_subject_id, p_subject_relation)
+
+Query Parameters: $1 = 'folder', $2 = '175275', $3 = 'viewer', $4 = 'group', $5 = '163512', $6 = 'member'
+Result  (cost=0.00..0.26 rows=1 width=8) (actual time=0.603..0.603 rows=1.00 loops=1)
+  Buffers: shared hit=45
+
+duration: 0.683 ms  plan:
+Query Text: SELECT * FROM rebac_cte.revoke_tuple($1, $2, $3, $4, $5, $6)
+Query Parameters: $1 = 'folder', $2 = '175275', $3 = 'viewer', $4 = 'group', $5 = '163512', $6 = 'member'
+Function Scan on revoke_tuple  (cost=0.25..10.25 rows=1000 width=8) (actual time=0.681..0.682 rows=1.00 loops=1)
+  Buffers: shared hit=51
