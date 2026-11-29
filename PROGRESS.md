@@ -1,5 +1,14 @@
 # SecureAccess — Progress Log
 
+## 2026-11-29 — report-v2.2: reference fixes
+
+- [6] now cites `plan_cache_mode` from Section 19.7 Query Planning (Other Planner Options); Client Connection Defaults is kept for `statement_timeout` only. [6] is now cited in the text where recursive CTEs, `statement_timeout` and `plan_cache_mode` are used.
+- New references [8] PREPARE (generic and custom plans) and [9] PL/pgSQL Under the Hood: Plan Caching, cited in the plan-cache section. Both URLs, and the three pages of [6], were confirmed to load (HTTP 200) with the expected page titles.
+- [5] retitled "AuthZed Documentation (SpiceDB)".
+- [7] cited as the source of delete-and-rederive (DRed) in Background and in Strategy B's description.
+- Every web reference gets the access date 2026-11-29; `report/references_to_verify.md` marks every reference as verified.
+- `check_report_numbers.py --results-dir results/combined`: 37 tables, 0 differ; 1,284 numbers in 46 units checked, 0 problems.
+
 ## 2026-11-29 — report-v2.1: session-to-session variance; rerun merged into main
 
 ### M_cyclic: Phase 7 versus re-run

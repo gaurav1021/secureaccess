@@ -22,7 +22,7 @@ This is an experimental proof of concept on one machine. It is not a replacement
 
 **OpenFGA and SpiceDB.** OpenFGA [4] and SpiceDB [5] are open-source services modelled on Zanzibar. Both store tuples in a pluggable datastore (PostgreSQL among others) and evaluate checks by traversal in the service layer, with caching; SpiceDB's ZedTokens play the role of zookies. They are discussed here architecturally only: they were not run or measured, and this report makes no claim about their performance.
 
-**Maintaining derived state.** A closure table is a materialized view of a recursive query. Incremental view maintenance [7] handles insertions by adding newly derived rows; deletions are harder. Counting derivations is unsound for recursive views on cyclic graphs, so this project uses delete-and-rederive (DRed) [7] scoped to the affected rows.
+**Maintaining derived state.** A closure table is a materialized view of a recursive query. Incremental view maintenance [7] handles insertions by adding newly derived rows; deletions are harder. Counting derivations is unsound for recursive views on cyclic graphs, so this project uses delete-and-rederive (DRed), the deletion algorithm of Gupta, Mumick and Subrahmanian [7], scoped to the affected rows.
 
 ## Design
 
@@ -46,9 +46,9 @@ Every strategy shares one source of truth and one interface (Figure 1).
 
 ## The three strategies
 
-**A: recursive CTE (`rebac_cte`).** A generic recursive CTE driven by the namespace tables walks the userset graph. It deduplicates `(node, depth)` rows, which terminates on cycles, and bounds the depth by `rebac_cte.max_depth`, default {{max_depth}} tuple edges {{src_design}}. When the search would need to go deeper, the call raises an error ("result indeterminate") instead of answering; it never returns a silent deny. A alone supports historical checks (`check_at`), because it reads the validity intervals directly. Its writes only insert or close a tuple.
+**A: recursive CTE (`rebac_cte`).** A generic recursive CTE [6] driven by the namespace tables walks the userset graph. It deduplicates `(node, depth)` rows, which terminates on cycles, and bounds the depth by `rebac_cte.max_depth`, default {{max_depth}} tuple edges {{src_design}}. When the search would need to go deeper, the call raises an error ("result indeterminate") instead of answering; it never returns a silent deny. A alone supports historical checks (`check_at`), because it reads the validity intervals directly. Its writes only insert or close a tuple.
 
-**B: closure table (`rebac_closure`).** `closure(user_id, permission, object_type, object_id)` holds every effective permission, with indexes for check, lookup and expand. It is maintained by explicit procedures in the same transaction as the tuple change: grants insert newly derived rows; revocations delete and re-derive only the candidate (user, object) pairs reachable through the removed edge. `rebuild()` recomputes everything and `diff()` compares the stored closure with a rebuild. It represents the current state only.
+**B: closure table (`rebac_closure`).** `closure(user_id, permission, object_type, object_id)` holds every effective permission, with indexes for check, lookup and expand. It is maintained by explicit procedures in the same transaction as the tuple change: grants insert newly derived rows; revocations use delete-and-rederive (DRed) [7] on only the candidate (user, object) pairs reachable through the removed edge. `rebuild()` recomputes everything and `diff()` compares the stored closure with a rebuild. It represents the current state only.
 
 **C: RBAC baseline (`rbac`).** One role per group, plus a singleton role per user with direct grants. Nested groups are flattened into `user_roles`; folder inheritance and the editor and owner implications are expanded into `role_permissions`. Mutations maintain these tables with the same discipline as B: incremental insertion for grants, and for revocations a re-check of only the candidate assignments. C was indexed and tuned with the same care as B.
 
@@ -135,7 +135,7 @@ A's median lookup is {{lookup_AB_lo}} to {{lookup_AB_hi}} times B's, and its med
 
 {{writes_order_sentence}} Across all configurations A's median write takes {{wA_lo}} to {{wA_hi}} ms, B's {{wB_lo}} to {{wB_hi}} ms and C's {{wC_lo}} to {{wC_hi}} ms {{src_writes}}. The full per-configuration table is `{{R}}/tables/summary_writes.md`. For B and C, the costliest write types in the table are generally those that touch the most derived rows (compare the derived-row columns).
 
-**Timeouts and the over_limit reclassification.** Each write has a {{timeout_s}} s statement timeout {{src_profile}}. {{over_limit_total}} writes nevertheless completed after more than that, end to end {{src_over_limit}}. {{over_limit_a_sentence}} PostgreSQL's `statement_timeout` bounds a statement's execution in the server; work done at commit is not covered by it. That is not what happened here, however: {{over_limit_all_after}} of these writes ({{over_limit_after}}) ran on a connection after an *undo retry* {{src_over_limit}}. When an undo timed out, the Phase 7 harness retried it once with the timeout disabled and then ran `RESET statement_timeout`, which restores the server default (no timeout) rather than the harness's per-session limit. Every later operation on that connection (the rest of that repetition's writes, or the rest of that mixed sequence) therefore ran with no limit {{src_undo}}. The re-run used a fixed harness, which restores the session's own setting (with a regression test); its own undo retries still run without a timeout by design, so that the database returns to the loaded state. {{reclass_sentence}} With the reclassification, {{write_timeouts}} writes count as timeouts {{src_status_writes}}, {{reclassified_total}} of them reclassified {{src_over_limit}}. Two effects remain: the failed first attempt of each retried undo is not recorded, and in the Phase 7 configurations the writes after a retry still ran even where the fixed harness would have skipped them after repeated timeouts. No read was affected. {{writes_battery_note}}
+**Timeouts and the over_limit reclassification.** Each write has a {{timeout_s}} s statement timeout {{src_profile}}. {{over_limit_total}} writes nevertheless completed after more than that, end to end {{src_over_limit}}. {{over_limit_a_sentence}} PostgreSQL's `statement_timeout` [6] bounds a statement's execution in the server; work done at commit is not covered by it. That is not what happened here, however: {{over_limit_all_after}} of these writes ({{over_limit_after}}) ran on a connection after an *undo retry* {{src_over_limit}}. When an undo timed out, the Phase 7 harness retried it once with the timeout disabled and then ran `RESET statement_timeout`, which restores the server default (no timeout) rather than the harness's per-session limit. Every later operation on that connection (the rest of that repetition's writes, or the rest of that mixed sequence) therefore ran with no limit {{src_undo}}. The re-run used a fixed harness, which restores the session's own setting (with a regression test); its own undo retries still run without a timeout by design, so that the database returns to the loaded state. {{reclass_sentence}} With the reclassification, {{write_timeouts}} writes count as timeouts {{src_status_writes}}, {{reclassified_total}} of them reclassified {{src_over_limit}}. Two effects remain: the failed first attempt of each retried undo is not recorded, and in the Phase 7 configurations the writes after a retry still ran even where the fixed harness would have skipped them after repeated timeouts. No read was affected. {{writes_battery_note}}
 
 {{table_over_limit_totals}}
 
@@ -165,7 +165,7 @@ The closure holds {{rpt_lo}} to {{rpt_hi}} rows per active tuple {{src_storage}}
 
 {{table_gap}}
 
-**The mechanism.** A's check is a PL/pgSQL function whose queries go through PostgreSQL's plan cache. For each session, PostgreSQL either re-plans those queries on every call for the actual parameter values (a *custom plan*) or reuses one *generic plan*, and with the default `plan_cache_mode = auto` it chooses between them from the planner's cost estimates. Those estimates depend on how much of the tuple table the visibility map marks all-visible. Right after `VACUUM` every page is all-visible, and PostgreSQL keeps re-planning A's recursive query on every call; after writes, part of the table is no longer all-visible, the estimates change, and PostgreSQL switches to reusing the generic plan. Re-planning costs more than the query itself. The harness measured A's reads phase right after `VACUUM ANALYZE` (re-planning) and its mixed phase after the write phase (plan reuse): that is the gap.
+**The mechanism.** A's check is a PL/pgSQL function whose queries go through PostgreSQL's plan cache [9]. For each session, PostgreSQL either re-plans those queries on every call for the actual parameter values (a *custom plan*) or reuses one *generic plan* [8], and with the default `plan_cache_mode = auto` [6] it chooses between them from the planner's cost estimates [8]. Those estimates depend on how much of the tuple table the visibility map marks all-visible. Right after `VACUUM` every page is all-visible, and PostgreSQL keeps re-planning A's recursive query on every call; after writes, part of the table is no longer all-visible, the estimates change, and PostgreSQL switches to reusing the generic plan. Re-planning costs more than the query itself. The harness measured A's reads phase right after `VACUUM ANALYZE` (re-planning) and its mixed phase after the write phase (plan reuse): that is the gap.
 
 **The evidence.** It was collected at {{inv_cfg}}, the configuration with the largest gap, on mains power, with the harness's own phases and the Phase 7 workload, on the benchmark database (raw data: `{{inv_raw}}`, copied from `results/rerun/investigation/`).
 
@@ -217,7 +217,7 @@ The materialized strategies also have a feasibility limit that A does not: these
 
 ## Future work
 
-- **Force generic plans for Strategy A.** Setting `plan_cache_mode = force_generic_plan` on A's functions (a new migration) would make A reuse its plan in every state. The investigation suggests this makes A's checks several times faster wherever PostgreSQL now re-plans, which would move the crossover; it changes the strategy being benchmarked, so every configuration would need a new run.
+- **Force generic plans for Strategy A.** Setting `plan_cache_mode = force_generic_plan` [6] on A's functions (a new migration) would make A reuse its plan in every state. The investigation suggests this makes A's checks several times faster wherever PostgreSQL now re-plans, which would move the crossover; it changes the strategy being benchmarked, so every configuration would need a new run.
 - **Measure both phases in the same vacuum state.** Running `VACUUM ANALYZE` before the mixed phase too (or measuring the reads phase again after the writes) would measure A in one plan mode in every phase, so the crossover would no longer have to be estimated for one of the modes. Every configuration's mixed phase would need a new run.
 - **Re-run L_cyclic** on mains power with the fixed harness.
 - **Scope the RBAC re-check** of member removal to the candidate users, as B does.
@@ -247,10 +247,14 @@ PostgreSQL can implement Zanzibar-style relationship-based authorization with al
 
 [3] R. Pang et al. Zanzibar: Google's Consistent, Global Authorization System. USENIX Annual Technical Conference, 2019.
 
-[4] OpenFGA documentation. https://openfga.dev/docs
+[4] OpenFGA Documentation. https://openfga.dev/docs (accessed 2026-11-29).
 
-[5] SpiceDB documentation, AuthZed. https://authzed.com/docs
+[5] AuthZed Documentation (SpiceDB). AuthZed, Inc. https://authzed.com/docs (accessed 2026-11-29).
 
-[6] PostgreSQL 18 documentation: WITH Queries (Common Table Expressions); statement_timeout.
+[6] The PostgreSQL Global Development Group. PostgreSQL 18 Documentation: Section 7.8, WITH Queries (Common Table Expressions), https://www.postgresql.org/docs/18/queries-with.html; Section 19.11, Client Connection Defaults (statement_timeout), https://www.postgresql.org/docs/18/runtime-config-client.html; Section 19.7, Query Planning, Other Planner Options (plan_cache_mode), https://www.postgresql.org/docs/18/runtime-config-query.html (accessed 2026-11-29).
 
 [7] A. Gupta, I. S. Mumick, V. S. Subrahmanian. Maintaining Views Incrementally. ACM SIGMOD, 1993.
+
+[8] The PostgreSQL Global Development Group. PostgreSQL 18 Documentation: PREPARE (generic and custom plans). https://www.postgresql.org/docs/18/sql-prepare.html (accessed 2026-11-29).
+
+[9] The PostgreSQL Global Development Group. PostgreSQL 18 Documentation: Section 41.11.2, PL/pgSQL Under the Hood: Plan Caching. https://www.postgresql.org/docs/18/plpgsql-implementation.html (accessed 2026-11-29).
