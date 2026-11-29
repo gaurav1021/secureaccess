@@ -65,24 +65,24 @@ Every strategy shares one source of truth and one interface (Figure 1).
 
 Table: active relationship tuples loaded per configuration. [source: results/combined/tables/summary_storage.md]
 
-| scale | shape | active_tuples | tuples_MB |
-|---|---|---|---|
-| S | shallow_wide | 962 | 0.391 |
-| S | deep_narrow | 959 | 0.398 |
-| S | cyclic | 961 | 0.406 |
-| S | diamond_heavy | 970 | 0.391 |
-| M | shallow_wide | 9,653 | 2.883 |
-| M | deep_narrow | 9,601 | 2.883 |
-| M | cyclic | 9,684 | 2.852 |
-| M | diamond_heavy | 9,697 | 2.781 |
-| L | shallow_wide | 96,433 | 27.6 |
-| L | deep_narrow | 96,000 | 27.7 |
-| L | cyclic | 96,944† | 28.0† |
-| L | diamond_heavy | 97,147 | 26.9 |
-| XL | shallow_wide | 964,372 | 276.4 |
-| XL | deep_narrow | 960,000 | 277.1 |
-| XL | cyclic | 968,993 | 277.5 |
-| XL | diamond_heavy | 972,543 | 267.4 |
+| scale | shape | session | active_tuples | tuples_MB |
+|---|---|---|---|---|
+| S | shallow_wide | phase7 | 962 | 0.391 |
+| S | deep_narrow | phase7 | 959 | 0.398 |
+| S | cyclic | phase7 | 961 | 0.406 |
+| S | diamond_heavy | phase7 | 970 | 0.391 |
+| M | shallow_wide | phase7 | 9,653 | 2.883 |
+| M | deep_narrow | phase7 | 9,601 | 2.883 |
+| M | cyclic | rerun | 9,684 | 2.852 |
+| M | diamond_heavy | phase7 | 9,697 | 2.781 |
+| L | shallow_wide | phase7 | 96,433 | 27.6 |
+| L | deep_narrow | phase7 | 96,000 | 27.7 |
+| L | cyclic | phase7 | 96,944† | 28.0† |
+| L | diamond_heavy | phase7 | 97,147 | 26.9 |
+| XL | shallow_wide | phase7 | 964,372 | 276.4 |
+| XL | deep_narrow | phase7 | 960,000 | 277.1 |
+| XL | cyclic | rerun | 968,993 | 277.5 |
+| XL | diamond_heavy | rerun | 972,543 | 267.4 |
 
 **Workloads.** Per configuration and strategy:
 
@@ -103,7 +103,7 @@ Table: the benchmark profile per scale (counts per strategy and configuration). 
 
 **Measurement.** Client-side `perf_counter_ns` timing, one connection per strategy, server-side prepared statements, autocommit so each operation is one transaction. Reads run in blocks of operations that cycle through the strategies, so machine drift affects all strategies alike. Percentiles are over completed operations of all repetitions; the spread across repetitions is in the generated tables. Each operation has a statement timeout of 30 s, and after 20 timeouts the rest of that operation type is skipped [source: results/combined/tables/profile.md]. Timeouts, depth-limit errors and capped builds are recorded as results. Builds that planning probes projected far above their cap got a reduced attempt (L: cyclic:rebac_closure 1800 s; XL: cyclic:rbac 1800 s, cyclic:rebac_closure 1800 s, deep_narrow:rebac_closure 1800 s, diamond_heavy:rebac_closure 1800 s) [source: results/combined/tables/profile.md], and the full derived-state verification (`diff()` against a rebuild) ran only where the build took at most 1,800 s [source: results/combined/tables/profile.md].
 
-**Provenance and power.** The approved method requires mains power. The Phase 7 harness refused to start on battery and recorded the power source before and after each configuration, but it did not watch it during a configuration, and the laptop switched to battery several times during that run. The configurations most affected were therefore re-run with a fixed harness: M_cyclic, XL_cyclic, XL_diamond_heavy. The fixed harness also restores the statement timeout after an undo retry (see "Write cost"), and a power watchdog checks the power source every half minute: on battery it abandons the configuration, which is then run again from the start on mains power. L_cyclic, whose run took the full ten-hour configuration cap, was not re-run. All other configurations come unchanged from the Phase 7 run; the manifest of the combined results records where each one came from and which harness produced it.
+**Provenance and power.** The approved method requires mains power. The Phase 7 harness refused to start on battery and recorded the power source before and after each configuration, but it did not watch it during a configuration, and the laptop switched to battery several times during that run. The configurations most affected were therefore re-run with a fixed harness: M_cyclic, XL_cyclic, XL_diamond_heavy. The fixed harness also restores the statement timeout after an undo retry (see "Write cost"), and a power watchdog checks the power source every half minute: on battery it abandons the configuration, which is then run again from the start on mains power. L_cyclic, whose run took the full ten-hour configuration cap, was not re-run. All other configurations come unchanged from the Phase 7 run; the manifest of the combined results records where each one came from and which harness produced it. The configurations therefore come from two benchmark sessions; the session column of the per-configuration tables says which (phase7 or rerun).
 
 Table: where each configuration's results come from. [source: results/combined/tables/provenance.md]
 
@@ -130,9 +130,9 @@ The Windows event log records every switch between mains and battery power [sour
 
 Table: configurations with any phase on battery (minutes from the harness logs and the Windows power events). [source: results/combined/tables/power_by_config.md]
 
-| scale | shape | start | end | minutes | battery_minutes | phases_on_battery |
-|---|---|---|---|---|---|---|
-| L | cyclic | 2026-11-27 19:36:36 | 2026-11-28 05:36:36 | 600.0 | 266.3 | load, reads, writes |
+| scale | shape | session | start | end | minutes | battery_minutes | phases_on_battery |
+|---|---|---|---|---|---|---|---|
+| L | cyclic | phase7 | 2026-11-27 19:36:36 | 2026-11-28 05:36:36 | 600.0 | 266.3 | load, reads, writes |
 
 ## Results
 
@@ -154,17 +154,17 @@ The full derived-state verification passed wherever it ran. It was skipped for: 
 
 Table: every strategy whose full-state verification did not run, and its oracle comparison. [source: results/combined/tables/verification.md]
 
-| scale | shape | strategy | compared_reads | mismatches_reads | compared_mixed | mismatches_mixed | full_state_verification |
-|---|---|---|---|---|---|---|---|
-| L | deep_narrow | rebac_closure | 15,000 | 0 | 6,804 | 0 | skipped (build took 1833 s > 1800 s; diff() costs about a rebuild) |
-| L | cyclic | rbac | 15,000† | 0† | 3,983† | 0† | not run (configuration stopped) |
-| L | diamond_heavy | rebac_closure | 15,000 | 0 | 6,804 | 0 | skipped (build took 2008 s > 1800 s; diff() costs about a rebuild) |
-| XL | shallow_wide | rebac_closure | 3,000 | 0 | 3,406 | 0 | skipped (build took 2167 s > 1800 s; diff() costs about a rebuild) |
-| L | cyclic | rebac_closure |  |  |  |  | not built: build exceeded 1800 s |
-| XL | cyclic | rebac_closure |  |  |  |  | not built: build exceeded 1800 s |
-| XL | cyclic | rbac |  |  |  |  | not built: build exceeded 1800 s |
-| XL | deep_narrow | rebac_closure |  |  |  |  | not built: build exceeded 1800 s |
-| XL | diamond_heavy | rebac_closure |  |  |  |  | not built: build exceeded 1800 s |
+| scale | shape | session | strategy | compared_reads | mismatches_reads | compared_mixed | mismatches_mixed | full_state_verification |
+|---|---|---|---|---|---|---|---|---|
+| L | deep_narrow | phase7 | rebac_closure | 15,000 | 0 | 6,804 | 0 | skipped (build took 1833 s > 1800 s; diff() costs about a rebuild) |
+| L | cyclic | phase7 | rbac | 15,000† | 0† | 3,983† | 0† | not run (configuration stopped) |
+| L | diamond_heavy | phase7 | rebac_closure | 15,000 | 0 | 6,804 | 0 | skipped (build took 2008 s > 1800 s; diff() costs about a rebuild) |
+| XL | shallow_wide | phase7 | rebac_closure | 3,000 | 0 | 3,406 | 0 | skipped (build took 2167 s > 1800 s; diff() costs about a rebuild) |
+| L | cyclic | phase7 | rebac_closure |  |  |  |  | not built: build exceeded 1800 s |
+| XL | cyclic | rerun | rebac_closure |  |  |  |  | not built: build exceeded 1800 s |
+| XL | cyclic | rerun | rbac |  |  |  |  | not built: build exceeded 1800 s |
+| XL | deep_narrow | phase7 | rebac_closure |  |  |  |  | not built: build exceeded 1800 s |
+| XL | diamond_heavy | rerun | rebac_closure |  |  |  |  | not built: build exceeded 1800 s |
 
 Table: every recorded operation by phase and status, all configurations. [source: results/combined/tables/status_totals.md]
 
@@ -183,24 +183,24 @@ Table: every recorded operation by phase and status, all configurations. [source
 
 Table: median (p50) and p99 check latency in ms; A = recursive CTE, B = closure, C = RBAC; ratios of the medians. [source: results/combined/tables/summary_checks.md]
 
-| scale | shape | A_p50_ms | B_p50_ms | C_p50_ms | A_p99_ms | B_p99_ms | C_p99_ms | A_over_B_p50 | A_over_C_p50 | C_over_B_p50 | A_not_ok |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| S | shallow_wide | 1.616 | 0.108 | 0.109 | 5.583 | 0.423 | 0.416 | 15.0 | 14.8 | 1.009 | 0 |
-| S | deep_narrow | 2.302 | 0.120 | 0.124 | 7.070 | 0.484 | 0.473 | 19.2 | 18.6 | 1.029 | 0 |
-| S | cyclic | 5.497 | 0.247 | 0.253 | 20.4 | 0.737 | 0.798 | 22.3 | 21.8 | 1.024 | 0 |
-| S | diamond_heavy | 2.267 | 0.163 | 0.151 | 6.168 | 0.582 | 0.763 | 13.9 | 15.0 | 0.929 | 0 |
-| M | shallow_wide | 2.486 | 0.202 | 0.208 | 7.638 | 0.548 | 0.591 | 12.3 | 11.9 | 1.031 | 0 |
-| M | deep_narrow | 4.253 | 0.233 | 0.247 | 10.1 | 0.515 | 0.519 | 18.3 | 17.2 | 1.061 | 0 |
-| M | cyclic | 3.212 | 0.089 | 0.093 | 94.5 | 0.288 | 0.249 | 36.3 | 34.5 | 1.051 | 0 |
-| M | diamond_heavy | 2.716 | 0.192 | 0.188 | 7.943 | 0.759 | 0.793 | 14.1 | 14.5 | 0.976 | 0 |
-| L | shallow_wide | 1.939 | 0.152 | 0.150 | 6.933 | 0.632 | 0.534 | 12.8 | 12.9 | 0.988 | 0 |
-| L | deep_narrow | 4.866 | 0.236 | 0.254 | 12.6 | 0.822 | 0.848 | 20.6 | 19.2 | 1.074 | 0 |
-| L | cyclic | 21.1† |  | 0.574† | 1,773† |  | 1.671† |  | 36.8† |  | 0† |
-| L | diamond_heavy | 4.949 | 0.269 | 0.277 | 30.5 | 0.818 | 0.918 | 18.4 | 17.9 | 1.031 | 0 |
-| XL | shallow_wide | 1.439 | 0.125 | 0.138 | 3.207 | 0.274 | 0.331 | 11.5 | 10.4 | 1.103 | 0 |
-| XL | deep_narrow | 3.510 |  | 0.187 | 12.5 |  | 1.199 |  | 18.8 |  | 0 |
-| XL | cyclic | 2.787 |  |  | 5,731 |  |  |  |  |  | 855 |
-| XL | diamond_heavy | 2.900 |  | 0.097 | 31.7 |  | 0.258 |  | 30.0 |  | 0 |
+| scale | shape | session | A_p50_ms | B_p50_ms | C_p50_ms | A_p99_ms | B_p99_ms | C_p99_ms | A_over_B_p50 | A_over_C_p50 | C_over_B_p50 | A_not_ok |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| S | shallow_wide | phase7 | 1.616 | 0.108 | 0.109 | 5.583 | 0.423 | 0.416 | 15.0 | 14.8 | 1.009 | 0 |
+| S | deep_narrow | phase7 | 2.302 | 0.120 | 0.124 | 7.070 | 0.484 | 0.473 | 19.2 | 18.6 | 1.029 | 0 |
+| S | cyclic | phase7 | 5.497 | 0.247 | 0.253 | 20.4 | 0.737 | 0.798 | 22.3 | 21.8 | 1.024 | 0 |
+| S | diamond_heavy | phase7 | 2.267 | 0.163 | 0.151 | 6.168 | 0.582 | 0.763 | 13.9 | 15.0 | 0.929 | 0 |
+| M | shallow_wide | phase7 | 2.486 | 0.202 | 0.208 | 7.638 | 0.548 | 0.591 | 12.3 | 11.9 | 1.031 | 0 |
+| M | deep_narrow | phase7 | 4.253 | 0.233 | 0.247 | 10.1 | 0.515 | 0.519 | 18.3 | 17.2 | 1.061 | 0 |
+| M | cyclic | rerun | 3.212 | 0.089 | 0.093 | 94.5 | 0.288 | 0.249 | 36.3 | 34.5 | 1.051 | 0 |
+| M | diamond_heavy | phase7 | 2.716 | 0.192 | 0.188 | 7.943 | 0.759 | 0.793 | 14.1 | 14.5 | 0.976 | 0 |
+| L | shallow_wide | phase7 | 1.939 | 0.152 | 0.150 | 6.933 | 0.632 | 0.534 | 12.8 | 12.9 | 0.988 | 0 |
+| L | deep_narrow | phase7 | 4.866 | 0.236 | 0.254 | 12.6 | 0.822 | 0.848 | 20.6 | 19.2 | 1.074 | 0 |
+| L | cyclic | phase7 | 21.1† |  | 0.574† | 1,773† |  | 1.671† |  | 36.8† |  | 0† |
+| L | diamond_heavy | phase7 | 4.949 | 0.269 | 0.277 | 30.5 | 0.818 | 0.918 | 18.4 | 17.9 | 1.031 | 0 |
+| XL | shallow_wide | phase7 | 1.439 | 0.125 | 0.138 | 3.207 | 0.274 | 0.331 | 11.5 | 10.4 | 1.103 | 0 |
+| XL | deep_narrow | phase7 | 3.510 |  | 0.187 | 12.5 |  | 1.199 |  | 18.8 |  | 0 |
+| XL | cyclic | rerun | 2.787 |  |  | 5,731 |  |  |  |  |  | 855 |
+| XL | diamond_heavy | rerun | 2.900 |  | 0.097 | 31.7 |  | 0.258 |  | 30.0 |  | 0 |
 
 These are reads-phase latencies, measured right after `VACUUM ANALYZE`, where PostgreSQL re-plans A's queries on every call; see "Strategy A's plan-cache sensitivity" below. At every configuration where B or C was built, A's median check is slower than both. A's median check is 11.5 to 36.3 times B's and 10.4 to 36.8† times C's; C's median is 0.929 to 1.103 times B's [source: results/combined/tables/summary_checks.md]. A's tail is far heavier on cyclic graphs: its worst p99 is 5,731 ms at XL_cyclic [source: results/combined/tables/summary_checks.md]. Depth limit: at XL_cyclic, 855 of A's checks returned no answer (deepest realized ALLOW path: 76 tuple edges) [source: results/combined/tables/summary_checks.md]. These checks raised A's documented "exceeded max depth" error; none returned a wrong answer.
 
@@ -216,45 +216,45 @@ Figure 3 shows the median check latency by path depth at scale M, where all thre
 
 Table: lookup latency in ms (median, p99), A's operations without an answer, and the mean result size. [source: results/combined/tables/summary_lookups.md § lookup]
 
-| op | scale | shape | A_p50_ms | B_p50_ms | C_p50_ms | A_p99_ms | A_over_B_p50 | A_over_C_p50 | A_not_ok | mean_result_size |
-|---|---|---|---|---|---|---|---|---|---|---|
-| lookup | S | shallow_wide | 3.267 | 0.277 | 0.327 | 12.1 | 11.8 | 9.993 | 0 | 58.3 |
-| lookup | S | deep_narrow | 44.4 | 0.867 | 1.105 | 79.0 | 51.3 | 40.2 | 0 | 275.8 |
-| lookup | S | cyclic | 258.4 | 1.290 | 1.563 | 436.6 | 200.4 | 165.3 | 0 | 282.3 |
-| lookup | S | diamond_heavy | 26.4 | 1.107 | 1.335 | 45.1 | 23.8 | 19.8 | 0 | 195.4 |
-| lookup | M | shallow_wide | 18.5 | 1.874 | 2.974 | 37.6 | 9.858 | 6.213 | 0 | 363.4 |
-| lookup | M | deep_narrow | 49.5 | 3.980 | 6.128 | 123.3 | 12.4 | 8.073 | 0 | 965.0 |
-| lookup | M | cyclic | 928.3 | 3.624 | 5.075 | 1,088 | 256.2 | 182.9 | 0 | 2,085 |
-| lookup | M | diamond_heavy | 22.5 | 1.967 | 3.137 | 64.6 | 11.4 | 7.170 | 0 | 530.6 |
-| lookup | L | shallow_wide | 7.455 | 0.627 | 0.959 | 33.9 | 11.9 | 7.777 | 0 | 216.2 |
-| lookup | L | deep_narrow | 57.7 | 4.976 | 8.620 | 166.3 | 11.6 | 6.696 | 0 | 1,393 |
-| lookup | L | cyclic | 19,140† |  | 173.4† | 25,222† |  | 110.4† | 0† | 18,843† |
-| lookup | L | diamond_heavy | 71.8 | 5.365 | 19.8 | 281.2 | 13.4 | 3.635 | 0 | 1,703 |
-| lookup | XL | shallow_wide | 7.549 | 0.642 | 0.964 | 32.4 | 11.8 | 7.827 | 0 | 136.5 |
-| lookup | XL | deep_narrow | 59.6 |  | 12.8 | 159.6 |  | 4.664 | 0 | 1,376 |
-| lookup | XL | cyclic | 7,974 |  |  | 7,974 |  |  | 149 | 2,544 |
-| lookup | XL | diamond_heavy | 50.0 |  | 13.2 | 278.3 |  | 3.783 | 0 | 3,218 |
+| op | scale | shape | session | A_p50_ms | B_p50_ms | C_p50_ms | A_p99_ms | A_over_B_p50 | A_over_C_p50 | A_not_ok | mean_result_size |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| lookup | S | shallow_wide | phase7 | 3.267 | 0.277 | 0.327 | 12.1 | 11.8 | 9.993 | 0 | 58.3 |
+| lookup | S | deep_narrow | phase7 | 44.4 | 0.867 | 1.105 | 79.0 | 51.3 | 40.2 | 0 | 275.8 |
+| lookup | S | cyclic | phase7 | 258.4 | 1.290 | 1.563 | 436.6 | 200.4 | 165.3 | 0 | 282.3 |
+| lookup | S | diamond_heavy | phase7 | 26.4 | 1.107 | 1.335 | 45.1 | 23.8 | 19.8 | 0 | 195.4 |
+| lookup | M | shallow_wide | phase7 | 18.5 | 1.874 | 2.974 | 37.6 | 9.858 | 6.213 | 0 | 363.4 |
+| lookup | M | deep_narrow | phase7 | 49.5 | 3.980 | 6.128 | 123.3 | 12.4 | 8.073 | 0 | 965.0 |
+| lookup | M | cyclic | rerun | 928.3 | 3.624 | 5.075 | 1,088 | 256.2 | 182.9 | 0 | 2,085 |
+| lookup | M | diamond_heavy | phase7 | 22.5 | 1.967 | 3.137 | 64.6 | 11.4 | 7.170 | 0 | 530.6 |
+| lookup | L | shallow_wide | phase7 | 7.455 | 0.627 | 0.959 | 33.9 | 11.9 | 7.777 | 0 | 216.2 |
+| lookup | L | deep_narrow | phase7 | 57.7 | 4.976 | 8.620 | 166.3 | 11.6 | 6.696 | 0 | 1,393 |
+| lookup | L | cyclic | phase7 | 19,140† |  | 173.4† | 25,222† |  | 110.4† | 0† | 18,843† |
+| lookup | L | diamond_heavy | phase7 | 71.8 | 5.365 | 19.8 | 281.2 | 13.4 | 3.635 | 0 | 1,703 |
+| lookup | XL | shallow_wide | phase7 | 7.549 | 0.642 | 0.964 | 32.4 | 11.8 | 7.827 | 0 | 136.5 |
+| lookup | XL | deep_narrow | phase7 | 59.6 |  | 12.8 | 159.6 |  | 4.664 | 0 | 1,376 |
+| lookup | XL | cyclic | rerun | 7,974 |  |  | 7,974 |  |  | 149 | 2,544 |
+| lookup | XL | diamond_heavy | rerun | 50.0 |  | 13.2 | 278.3 |  | 3.783 | 0 | 3,218 |
 
 Table: expand latency in ms (median, p99), A's operations without an answer, and the mean result size. [source: results/combined/tables/summary_lookups.md § expand]
 
-| op | scale | shape | A_p50_ms | B_p50_ms | C_p50_ms | A_p99_ms | A_over_B_p50 | A_over_C_p50 | A_not_ok | mean_result_size |
-|---|---|---|---|---|---|---|---|---|---|---|
-| expand | S | shallow_wide | 2.005 | 0.190 | 0.222 | 9.612 | 10.6 | 9.036 | 0 | 29.7 |
-| expand | S | deep_narrow | 3.678 | 0.468 | 0.547 | 7.723 | 7.862 | 6.728 | 0 | 139.7 |
-| expand | S | cyclic | 15.9 | 0.777 | 0.795 | 30.1 | 20.4 | 20.0 | 0 | 150.0 |
-| expand | S | diamond_heavy | 4.717 | 0.763 | 0.865 | 8.720 | 6.178 | 5.451 | 0 | 150.0 |
-| expand | M | shallow_wide | 3.176 | 0.508 | 0.529 | 12.7 | 6.255 | 6.002 | 0 | 202.9 |
-| expand | M | deep_narrow | 6.683 | 2.079 | 2.348 | 13.4 | 3.215 | 2.846 | 0 | 496.1 |
-| expand | M | cyclic | 59.9 | 2.288 | 2.438 | 98.4 | 26.2 | 24.6 | 0 | 1,117 |
-| expand | M | diamond_heavy | 5.535 | 1.633 | 1.828 | 12.7 | 3.390 | 3.027 | 0 | 381.5 |
-| expand | L | shallow_wide | 2.339 | 0.328 | 0.405 | 7.771 | 7.134 | 5.769 | 0 | 73.3 |
-| expand | L | deep_narrow | 8.325 | 3.112 | 3.485 | 23.9 | 2.675 | 2.389 | 0 | 812.9 |
-| expand | L | cyclic | 1,133† |  | 72.3† | 1,783† |  | 15.7† | 0† | 10,153† |
-| expand | L | diamond_heavy | 7.769 | 2.876 | 2.791 | 39.3 | 2.701 | 2.784 | 0 | 912.9 |
-| expand | XL | shallow_wide | 3.100 | 0.604 | 0.592 | 5.705 | 5.129 | 5.235 | 0 | 48.5 |
-| expand | XL | deep_narrow | 8.384 |  | 2.871 | 19.4 |  | 2.920 | 0 | 695.8 |
-| expand | XL | cyclic | 5.119 |  |  | 6,429 |  |  | 60 | 29,442 |
-| expand | XL | diamond_heavy | 3.856 |  | 1.962 | 44.5 |  | 1.965 | 0 | 2,527 |
+| op | scale | shape | session | A_p50_ms | B_p50_ms | C_p50_ms | A_p99_ms | A_over_B_p50 | A_over_C_p50 | A_not_ok | mean_result_size |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| expand | S | shallow_wide | phase7 | 2.005 | 0.190 | 0.222 | 9.612 | 10.6 | 9.036 | 0 | 29.7 |
+| expand | S | deep_narrow | phase7 | 3.678 | 0.468 | 0.547 | 7.723 | 7.862 | 6.728 | 0 | 139.7 |
+| expand | S | cyclic | phase7 | 15.9 | 0.777 | 0.795 | 30.1 | 20.4 | 20.0 | 0 | 150.0 |
+| expand | S | diamond_heavy | phase7 | 4.717 | 0.763 | 0.865 | 8.720 | 6.178 | 5.451 | 0 | 150.0 |
+| expand | M | shallow_wide | phase7 | 3.176 | 0.508 | 0.529 | 12.7 | 6.255 | 6.002 | 0 | 202.9 |
+| expand | M | deep_narrow | phase7 | 6.683 | 2.079 | 2.348 | 13.4 | 3.215 | 2.846 | 0 | 496.1 |
+| expand | M | cyclic | rerun | 59.9 | 2.288 | 2.438 | 98.4 | 26.2 | 24.6 | 0 | 1,117 |
+| expand | M | diamond_heavy | phase7 | 5.535 | 1.633 | 1.828 | 12.7 | 3.390 | 3.027 | 0 | 381.5 |
+| expand | L | shallow_wide | phase7 | 2.339 | 0.328 | 0.405 | 7.771 | 7.134 | 5.769 | 0 | 73.3 |
+| expand | L | deep_narrow | phase7 | 8.325 | 3.112 | 3.485 | 23.9 | 2.675 | 2.389 | 0 | 812.9 |
+| expand | L | cyclic | phase7 | 1,133† |  | 72.3† | 1,783† |  | 15.7† | 0† | 10,153† |
+| expand | L | diamond_heavy | phase7 | 7.769 | 2.876 | 2.791 | 39.3 | 2.701 | 2.784 | 0 | 912.9 |
+| expand | XL | shallow_wide | phase7 | 3.100 | 0.604 | 0.592 | 5.705 | 5.129 | 5.235 | 0 | 48.5 |
+| expand | XL | deep_narrow | phase7 | 8.384 |  | 2.871 | 19.4 |  | 2.920 | 0 | 695.8 |
+| expand | XL | cyclic | rerun | 5.119 |  |  | 6,429 |  |  | 60 | 29,442 |
+| expand | XL | diamond_heavy | rerun | 3.856 |  | 1.962 | 44.5 |  | 1.965 | 0 | 2,527 |
 
 A's median lookup is 9.858 to 256.2 times B's, and its median expand 2.675 to 26.2 times B's [source: results/combined/tables/summary_lookups.md]. At XL_cyclic, A's lookups: skipped_after_timeouts=128, timeout=20, depth_limit=1 [source: results/combined/tables/lookups_expands.md § lookup, XL, cyclic].
 
@@ -262,36 +262,36 @@ A's median lookup is 9.858 to 256.2 times B's, and its median expand 2.675 to 26
 
 Table: median write latency (ms) at scale M, the 'do' half of each pair, and the mean derived rows written per completed write. [source: results/combined/tables/summary_writes.md § M]
 
-| scale | shape | op_type | A_p50_ms | B_p50_ms | C_p50_ms | B_mean_derived_rows | C_mean_derived_rows | B_not_ok | C_not_ok |
-|---|---|---|---|---|---|---|---|---|---|
-| M | shallow_wide | add_member | 0.349 | 8.413 | 9.891 | 116.2 | 1.220 | 0 | 0 |
-| M | shallow_wide | grant_group_folder | 0.347 | 5.271 | 2.154 | 415.1 | 18.0 | 0 | 0 |
-| M | shallow_wide | grant_user_document | 0.358 | 2.929 | 1.628 | 0.870 | 1.097 | 0 | 0 |
-| M | shallow_wide | move_document | 0.421 | 21.1 | 23.6 | 322.4 | 6.530 | 0 | 0 |
-| M | shallow_wide | remove_member | 0.330 | 140.9 | 27.6 | 170.0 | 1.460 | 6 | 0 |
-| M | shallow_wide | revoke_group_folder | 0.328 | 19.7 | 21.3 | 335.0 | 8.390 | 0 | 0 |
-| M | shallow_wide | revoke_user_document | 0.327 | 13.4 | 19.3 | 1.320 | 1.380 | 0 | 0 |
-| M | deep_narrow | add_member | 0.327 | 27.0 | 29.0 | 395.8 | 3.890 | 0 | 0 |
-| M | deep_narrow | grant_group_folder | 0.330 | 19.6 | 2.874 | 2,541 | 66.5 | 0 | 0 |
-| M | deep_narrow | grant_user_document | 0.335 | 3.207 | 1.779 | 0.690 | 1.050 | 0 | 0 |
-| M | deep_narrow | move_document | 0.400 | 44.9 | 30.9 | 622.5 | 29.4 | 0 | 0 |
-| M | deep_narrow | remove_member | 0.309 | 188.1 | 42.7 | 551.5 | 4.590 | 0 | 0 |
-| M | deep_narrow | revoke_group_folder | 0.307 | 43.8 | 33.1 | 3,104 | 55.3 | 0 | 0 |
-| M | deep_narrow | revoke_user_document | 0.312 | 14.5 | 21.4 | 1.030 | 1.370 | 0 | 0 |
-| M | cyclic | add_member | 0.286 | 54.0 | 82.0 | 23.2 | 0.800 | 0 | 0 |
-| M | cyclic | grant_group_folder | 0.289 | 2.926 | 1.288 | 1,740 | 38.5 | 0 | 0 |
-| M | cyclic | grant_user_document | 0.296 | 2.114 | 1.208 | 0.180 | 1.087 | 0 | 0 |
-| M | cyclic | move_document | 0.371 | 53.6 | 26.0 | 600.9 | 12.1 | 0 | 0 |
-| M | cyclic | remove_member | 0.281 | 557.0 | 319.0 | 21.7 | 0.800 | 0 | 0 |
-| M | cyclic | revoke_group_folder | 0.271 | 51.9 | 21.1 | 5,537 | 33.3 | 0 | 0 |
-| M | cyclic | revoke_user_document | 0.264 | 6.095 | 13.6 | 0.720 | 1.390 | 0 | 0 |
-| M | diamond_heavy | add_member | 0.333 | 12.9 | 13.4 | 245.7 | 2.530 | 0 | 0 |
-| M | diamond_heavy | grant_group_folder | 0.334 | 6.815 | 3.435 | 1,446 | 24.4 | 0 | 0 |
-| M | diamond_heavy | grant_user_document | 0.333 | 2.917 | 2.509 | 0.740 | 1.073 | 0 | 0 |
-| M | diamond_heavy | move_document | 0.404 | 30.3 | 51.4 | 479.8 | 20.2 | 0 | 0 |
-| M | diamond_heavy | remove_member | 0.306 | 150.2 | 45.3 | 356.8 | 3.200 | 3 | 0 |
-| M | diamond_heavy | revoke_group_folder | 0.313 | 30.6 | 29.2 | 2,002 | 67.6 | 0 | 0 |
-| M | diamond_heavy | revoke_user_document | 0.311 | 14.5 | 20.9 | 1.110 | 1.350 | 0 | 0 |
+| scale | shape | session | op_type | A_p50_ms | B_p50_ms | C_p50_ms | B_mean_derived_rows | C_mean_derived_rows | B_not_ok | C_not_ok |
+|---|---|---|---|---|---|---|---|---|---|---|
+| M | shallow_wide | phase7 | add_member | 0.349 | 8.413 | 9.891 | 116.2 | 1.220 | 0 | 0 |
+| M | shallow_wide | phase7 | grant_group_folder | 0.347 | 5.271 | 2.154 | 415.1 | 18.0 | 0 | 0 |
+| M | shallow_wide | phase7 | grant_user_document | 0.358 | 2.929 | 1.628 | 0.870 | 1.097 | 0 | 0 |
+| M | shallow_wide | phase7 | move_document | 0.421 | 21.1 | 23.6 | 322.4 | 6.530 | 0 | 0 |
+| M | shallow_wide | phase7 | remove_member | 0.330 | 140.9 | 27.6 | 170.0 | 1.460 | 6 | 0 |
+| M | shallow_wide | phase7 | revoke_group_folder | 0.328 | 19.7 | 21.3 | 335.0 | 8.390 | 0 | 0 |
+| M | shallow_wide | phase7 | revoke_user_document | 0.327 | 13.4 | 19.3 | 1.320 | 1.380 | 0 | 0 |
+| M | deep_narrow | phase7 | add_member | 0.327 | 27.0 | 29.0 | 395.8 | 3.890 | 0 | 0 |
+| M | deep_narrow | phase7 | grant_group_folder | 0.330 | 19.6 | 2.874 | 2,541 | 66.5 | 0 | 0 |
+| M | deep_narrow | phase7 | grant_user_document | 0.335 | 3.207 | 1.779 | 0.690 | 1.050 | 0 | 0 |
+| M | deep_narrow | phase7 | move_document | 0.400 | 44.9 | 30.9 | 622.5 | 29.4 | 0 | 0 |
+| M | deep_narrow | phase7 | remove_member | 0.309 | 188.1 | 42.7 | 551.5 | 4.590 | 0 | 0 |
+| M | deep_narrow | phase7 | revoke_group_folder | 0.307 | 43.8 | 33.1 | 3,104 | 55.3 | 0 | 0 |
+| M | deep_narrow | phase7 | revoke_user_document | 0.312 | 14.5 | 21.4 | 1.030 | 1.370 | 0 | 0 |
+| M | cyclic | rerun | add_member | 0.286 | 54.0 | 82.0 | 23.2 | 0.800 | 0 | 0 |
+| M | cyclic | rerun | grant_group_folder | 0.289 | 2.926 | 1.288 | 1,740 | 38.5 | 0 | 0 |
+| M | cyclic | rerun | grant_user_document | 0.296 | 2.114 | 1.208 | 0.180 | 1.087 | 0 | 0 |
+| M | cyclic | rerun | move_document | 0.371 | 53.6 | 26.0 | 600.9 | 12.1 | 0 | 0 |
+| M | cyclic | rerun | remove_member | 0.281 | 557.0 | 319.0 | 21.7 | 0.800 | 0 | 0 |
+| M | cyclic | rerun | revoke_group_folder | 0.271 | 51.9 | 21.1 | 5,537 | 33.3 | 0 | 0 |
+| M | cyclic | rerun | revoke_user_document | 0.264 | 6.095 | 13.6 | 0.720 | 1.390 | 0 | 0 |
+| M | diamond_heavy | phase7 | add_member | 0.333 | 12.9 | 13.4 | 245.7 | 2.530 | 0 | 0 |
+| M | diamond_heavy | phase7 | grant_group_folder | 0.334 | 6.815 | 3.435 | 1,446 | 24.4 | 0 | 0 |
+| M | diamond_heavy | phase7 | grant_user_document | 0.333 | 2.917 | 2.509 | 0.740 | 1.073 | 0 | 0 |
+| M | diamond_heavy | phase7 | move_document | 0.404 | 30.3 | 51.4 | 479.8 | 20.2 | 0 | 0 |
+| M | diamond_heavy | phase7 | remove_member | 0.306 | 150.2 | 45.3 | 356.8 | 3.200 | 3 | 0 |
+| M | diamond_heavy | phase7 | revoke_group_folder | 0.313 | 30.6 | 29.2 | 2,002 | 67.6 | 0 | 0 |
+| M | diamond_heavy | phase7 | revoke_user_document | 0.311 | 14.5 | 20.9 | 1.110 | 1.350 | 0 | 0 |
 
 A's median write is the fastest of the three at every configuration and write type. Across all configurations A's median write takes 0.230 to 0.545 ms, B's 1.602 to 557.0 ms and C's 1.208 to 4,690† ms [source: results/combined/tables/summary_writes.md]. The full per-configuration table is `results/combined/tables/summary_writes.md`. For B and C, the costliest write types in the table are generally those that touch the most derived rows (compare the derived-row columns).
 
@@ -309,47 +309,47 @@ Table: writes labelled over_limit, per strategy. [source: results/combined/table
 
 Table: over_limit writes per configuration, strategy, write type and phase. [source: results/combined/tables/over_limit_summary.md]
 
-| scale | shape | strategy | op_type | source_phase | completed | over_limit | after_undo_retry | max_seconds |
-|---|---|---|---|---|---|---|---|---|
-| M | shallow_wide | rebac_closure | add_member | mixed | 170 | 2 | 2 | 64.6 |
-| M | shallow_wide | rebac_closure | add_member | writes | 600 | 10 | 10 | 66.5 |
-| M | shallow_wide | rebac_closure | remove_member | mixed | 170 | 1 | 1 | 38.7 |
-| M | shallow_wide | rebac_closure | remove_member | writes | 596 | 4 | 4 | 41.4 |
-| M | diamond_heavy | rebac_closure | add_member | mixed | 170 | 1 | 1 | 71.5 |
-| M | diamond_heavy | rebac_closure | add_member | writes | 600 | 3 | 3 | 71.2 |
-| L | shallow_wide | rebac_closure | add_member | mixed | 170 | 1 | 1 | 97.6 |
-| L | shallow_wide | rebac_closure | add_member | writes | 600 | 3 | 3 | 99.7 |
-| L | shallow_wide | rebac_closure | remove_member | mixed | 170 | 1 | 1 | 34.0 |
-| L | shallow_wide | rebac_closure | remove_member | writes | 598 | 4 | 4 | 95.7 |
-| L | cyclic | rbac | add_member | mixed | 2 | 1 | 1 | 32.8 |
-| L | cyclic | rbac | add_member | writes | 600† | 233† | 233† | 50.4† |
-| L | cyclic | rbac | remove_member | mixed | 2 | 1 | 1 | 31.3 |
-| L | cyclic | rbac | remove_member | writes | 596† | 217† | 217† | 57.5† |
-| L | diamond_heavy | rebac_closure | add_member | writes | 600 | 6 | 6 | 677.3 |
-| L | diamond_heavy | rebac_closure | remove_member | writes | 600 | 6 | 6 | 1,064 |
+| scale | shape | session | strategy | op_type | source_phase | completed | over_limit | after_undo_retry | max_seconds |
+|---|---|---|---|---|---|---|---|---|---|
+| M | shallow_wide | phase7 | rebac_closure | add_member | mixed | 170 | 2 | 2 | 64.6 |
+| M | shallow_wide | phase7 | rebac_closure | add_member | writes | 600 | 10 | 10 | 66.5 |
+| M | shallow_wide | phase7 | rebac_closure | remove_member | mixed | 170 | 1 | 1 | 38.7 |
+| M | shallow_wide | phase7 | rebac_closure | remove_member | writes | 596 | 4 | 4 | 41.4 |
+| M | diamond_heavy | phase7 | rebac_closure | add_member | mixed | 170 | 1 | 1 | 71.5 |
+| M | diamond_heavy | phase7 | rebac_closure | add_member | writes | 600 | 3 | 3 | 71.2 |
+| L | shallow_wide | phase7 | rebac_closure | add_member | mixed | 170 | 1 | 1 | 97.6 |
+| L | shallow_wide | phase7 | rebac_closure | add_member | writes | 600 | 3 | 3 | 99.7 |
+| L | shallow_wide | phase7 | rebac_closure | remove_member | mixed | 170 | 1 | 1 | 34.0 |
+| L | shallow_wide | phase7 | rebac_closure | remove_member | writes | 598 | 4 | 4 | 95.7 |
+| L | cyclic | phase7 | rbac | add_member | mixed | 2 | 1 | 1 | 32.8 |
+| L | cyclic | phase7 | rbac | add_member | writes | 600† | 233† | 233† | 50.4† |
+| L | cyclic | phase7 | rbac | remove_member | mixed | 2 | 1 | 1 | 31.3 |
+| L | cyclic | phase7 | rbac | remove_member | writes | 596† | 217† | 217† | 57.5† |
+| L | diamond_heavy | phase7 | rebac_closure | add_member | writes | 600 | 6 | 6 | 677.3 |
+| L | diamond_heavy | phase7 | rebac_closure | remove_member | writes | 600 | 6 | 6 | 1,064 |
 
 Table: every undo that failed and was retried without a timeout. [source: results/combined/tables/undo_retries.md]
 
-| scale | shape | strategy | source_phase | connection | op_type | label | seconds |
-|---|---|---|---|---|---|---|---|
-| L | cyclic | rbac | writes | rep 0 | add_member | undo_retry_after_timeout | 45.4† |
-| L | cyclic | rbac | writes | rep 1 | add_member | undo_retry_after_timeout | 32.7† |
-| L | cyclic | rbac | writes | rep 2 | add_member | undo_retry_after_timeout | 31.6† |
-| L | diamond_heavy | rebac_closure | writes | rep 0 | add_member | undo_retry_after_timeout | 653.1 |
-| L | diamond_heavy | rebac_closure | writes | rep 1 | add_member | undo_retry_after_timeout | 677.3 |
-| L | diamond_heavy | rebac_closure | writes | rep 2 | add_member | undo_retry_after_timeout | 673.7 |
-| L | shallow_wide | rebac_closure | writes | rep 1 | add_member | undo_retry_after_timeout | 99.7 |
-| L | shallow_wide | rebac_closure | writes | rep 2 | add_member | undo_retry_after_timeout | 99.2 |
-| M | diamond_heavy | rebac_closure | writes | rep 0 | add_member | undo_retry_after_timeout | 5.243 |
-| M | diamond_heavy | rebac_closure | writes | rep 1 | add_member | undo_retry_after_timeout | 4.886 |
-| M | diamond_heavy | rebac_closure | writes | rep 2 | add_member | undo_retry_after_timeout | 5.016 |
-| M | shallow_wide | rebac_closure | writes | rep 0 | add_member | undo_retry_after_timeout | 63.1 |
-| M | shallow_wide | rebac_closure | writes | rep 1 | add_member | undo_retry_after_timeout | 66.5 |
-| M | shallow_wide | rebac_closure | writes | rep 2 | add_member | undo_retry_after_timeout | 38.0 |
-| L | cyclic | rbac | mixed | ratio 100:1 | add_member | undo_retry_after_timeout | 32.8 |
-| L | shallow_wide | rebac_closure | mixed | ratio 1:1 | add_member | undo_retry_after_timeout | 97.6 |
-| M | diamond_heavy | rebac_closure | mixed | ratio 1:1 | add_member | undo_retry_after_timeout | 5.254 |
-| M | shallow_wide | rebac_closure | mixed | ratio 1:1 | add_member | undo_retry_after_timeout | 36.5 |
+| scale | shape | session | strategy | source_phase | connection | op_type | label | seconds |
+|---|---|---|---|---|---|---|---|---|
+| L | cyclic | phase7 | rbac | writes | rep 0 | add_member | undo_retry_after_timeout | 45.4† |
+| L | cyclic | phase7 | rbac | writes | rep 1 | add_member | undo_retry_after_timeout | 32.7† |
+| L | cyclic | phase7 | rbac | writes | rep 2 | add_member | undo_retry_after_timeout | 31.6† |
+| L | diamond_heavy | phase7 | rebac_closure | writes | rep 0 | add_member | undo_retry_after_timeout | 653.1 |
+| L | diamond_heavy | phase7 | rebac_closure | writes | rep 1 | add_member | undo_retry_after_timeout | 677.3 |
+| L | diamond_heavy | phase7 | rebac_closure | writes | rep 2 | add_member | undo_retry_after_timeout | 673.7 |
+| L | shallow_wide | phase7 | rebac_closure | writes | rep 1 | add_member | undo_retry_after_timeout | 99.7 |
+| L | shallow_wide | phase7 | rebac_closure | writes | rep 2 | add_member | undo_retry_after_timeout | 99.2 |
+| M | diamond_heavy | phase7 | rebac_closure | writes | rep 0 | add_member | undo_retry_after_timeout | 5.243 |
+| M | diamond_heavy | phase7 | rebac_closure | writes | rep 1 | add_member | undo_retry_after_timeout | 4.886 |
+| M | diamond_heavy | phase7 | rebac_closure | writes | rep 2 | add_member | undo_retry_after_timeout | 5.016 |
+| M | shallow_wide | phase7 | rebac_closure | writes | rep 0 | add_member | undo_retry_after_timeout | 63.1 |
+| M | shallow_wide | phase7 | rebac_closure | writes | rep 1 | add_member | undo_retry_after_timeout | 66.5 |
+| M | shallow_wide | phase7 | rebac_closure | writes | rep 2 | add_member | undo_retry_after_timeout | 38.0 |
+| L | cyclic | phase7 | rbac | mixed | ratio 100:1 | add_member | undo_retry_after_timeout | 32.8 |
+| L | shallow_wide | phase7 | rebac_closure | mixed | ratio 1:1 | add_member | undo_retry_after_timeout | 97.6 |
+| M | diamond_heavy | phase7 | rebac_closure | mixed | ratio 1:1 | add_member | undo_retry_after_timeout | 5.254 |
+| M | shallow_wide | phase7 | rebac_closure | mixed | ratio 1:1 | add_member | undo_retry_after_timeout | 36.5 |
 
 Table: the raw durations follow. The first table counts the writes over the limit per strategy; the second gives, per configuration and write type, how many there were and the longest; `results/combined/tables/over_limit.md` lists every one with its duration.
 
@@ -359,24 +359,24 @@ Table: the raw durations follow. The first table counts the writes over the limi
 
 Table: derived-state size (MB, heap + indexes) and build time (s) per configuration. [source: results/combined/tables/summary_storage.md]
 
-| scale | shape | tuples_MB | closure_rows | closure_MB | closure_rows_per_tuple | closure_build_s | rbac_assignments | rbac_MB | rbac_build_s | not_built |
-|---|---|---|---|---|---|---|---|---|---|---|
-| S | shallow_wide | 0.391 | 12,757 | 2.492 | 13.3 | 0.226 | 2,748 | 0.680 | 0.082 |  |
-| S | deep_narrow | 0.398 | 58,207 | 11.3 | 60.7 | 1.132 | 6,097 | 1.102 | 0.244 |  |
-| S | cyclic | 0.406 | 60,106 | 11.4 | 62.5 | 1.112 | 4,122 | 0.906 | 0.095 |  |
-| S | diamond_heavy | 0.391 | 41,306 | 7.789 | 42.6 | 0.983 | 5,546 | 0.992 | 0.096 |  |
-| M | shallow_wide | 2.883 | 767,870 | 161.7 | 79.5 | 34.0 | 22,252 | 3.688 | 1.440 |  |
-| M | deep_narrow | 2.883 | 2,002,236 | 421.4 | 208.5 | 96.1 | 77,684 | 10.2 | 3.605 |  |
-| M | cyclic | 2.852 | 4,409,773 | 937.1 | 455.4 | 144.2 | 113,970 | 14.4 | 2.069 |  |
-| M | diamond_heavy | 2.781 | 1,175,927 | 247.2 | 121.3 | 54.2 | 65,379 | 9.164 | 2.628 |  |
-| L | shallow_wide | 27.6 | 4,476,916 | 925.5 | 46.4 | 234.6 | 264,806 | 40.9 | 15.6 |  |
-| L | deep_narrow | 27.7 | 32,373,887 | 6,922 | 337.2 | 1,833 | 881,198 | 116.8 | 45.4 |  |
-| L | cyclic | 28.0† |  |  |  |  | 7,795,945† | 941.4† | 259.9† | closure |
-| L | diamond_heavy | 26.9 | 35,464,781 | 7,651 | 365.1 | 2,008 | 1,061,756 | 136.0 | 42.3 |  |
-| XL | shallow_wide | 276.4 | 36,053,475 | 7,358 | 37.4 | 2,167 | 2,653,864 | 395.7 | 179.7 |  |
-| XL | deep_narrow | 277.1 |  |  |  |  | 8,454,464 | 1,105 | 529.0 | closure |
-| XL | cyclic | 277.5 |  |  |  |  |  |  |  | closure, rbac |
-| XL | diamond_heavy | 267.4 |  |  |  |  | 10,898,815 | 1,363 | 272.6 | closure |
+| scale | shape | session | tuples_MB | closure_rows | closure_MB | closure_rows_per_tuple | closure_build_s | rbac_assignments | rbac_MB | rbac_build_s | not_built |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| S | shallow_wide | phase7 | 0.391 | 12,757 | 2.492 | 13.3 | 0.226 | 2,748 | 0.680 | 0.082 |  |
+| S | deep_narrow | phase7 | 0.398 | 58,207 | 11.3 | 60.7 | 1.132 | 6,097 | 1.102 | 0.244 |  |
+| S | cyclic | phase7 | 0.406 | 60,106 | 11.4 | 62.5 | 1.112 | 4,122 | 0.906 | 0.095 |  |
+| S | diamond_heavy | phase7 | 0.391 | 41,306 | 7.789 | 42.6 | 0.983 | 5,546 | 0.992 | 0.096 |  |
+| M | shallow_wide | phase7 | 2.883 | 767,870 | 161.7 | 79.5 | 34.0 | 22,252 | 3.688 | 1.440 |  |
+| M | deep_narrow | phase7 | 2.883 | 2,002,236 | 421.4 | 208.5 | 96.1 | 77,684 | 10.2 | 3.605 |  |
+| M | cyclic | rerun | 2.852 | 4,409,773 | 937.1 | 455.4 | 144.2 | 113,970 | 14.4 | 2.069 |  |
+| M | diamond_heavy | phase7 | 2.781 | 1,175,927 | 247.2 | 121.3 | 54.2 | 65,379 | 9.164 | 2.628 |  |
+| L | shallow_wide | phase7 | 27.6 | 4,476,916 | 925.5 | 46.4 | 234.6 | 264,806 | 40.9 | 15.6 |  |
+| L | deep_narrow | phase7 | 27.7 | 32,373,887 | 6,922 | 337.2 | 1,833 | 881,198 | 116.8 | 45.4 |  |
+| L | cyclic | phase7 | 28.0† |  |  |  |  | 7,795,945† | 941.4† | 259.9† | closure |
+| L | diamond_heavy | phase7 | 26.9 | 35,464,781 | 7,651 | 365.1 | 2,008 | 1,061,756 | 136.0 | 42.3 |  |
+| XL | shallow_wide | phase7 | 276.4 | 36,053,475 | 7,358 | 37.4 | 2,167 | 2,653,864 | 395.7 | 179.7 |  |
+| XL | deep_narrow | phase7 | 277.1 |  |  |  |  | 8,454,464 | 1,105 | 529.0 | closure |
+| XL | cyclic | rerun | 277.5 |  |  |  |  |  |  |  | closure, rbac |
+| XL | diamond_heavy | rerun | 267.4 |  |  |  |  | 10,898,815 | 1,363 | 272.6 | closure |
 
 The closure holds 13.3 to 455.4 rows per active tuple [source: results/combined/tables/summary_storage.md]. The largest closure built, at L_diamond_heavy, takes 7,651 MB against 26.9 MB for the tuples themselves [source: results/combined/tables/summary_storage.md § L, diamond_heavy].
 
@@ -384,14 +384,14 @@ The closure holds 13.3 to 455.4 rows per active tuple [source: results/combined/
 
 Table: every capped build and configuration, with its measured progress. [source: results/combined/tables/infeasible.md]
 
-| scale | shape | scope | strategy | phase | reason | config_elapsed_s | build_elapsed_s | cap_kind | rows_built | rows_per_s | rows_staged |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| L | cyclic | strategy | rebac_closure | build | build exceeded 1800 s | 1,808† | 1,800† | reduced | 27,814,562† | 15,452† | 0† |
-| L | cyclic | config |  | mixed | time cap 36000 s exceeded | 36,000 |  |  |  |  |  |
-| XL | cyclic | strategy | rebac_closure | build | build exceeded 1800 s | 1,838 | 1,800 | reduced | 39,056,202 | 21,696 | 0 |
-| XL | cyclic | strategy | rbac | build | build exceeded 1800 s | 3,644 | 1,804 | reduced | 0 | 0.000 | 1,538,808 |
-| XL | deep_narrow | strategy | rebac_closure | build | build exceeded 1800 s | 1,872 | 1,800 | reduced | 29,475,333 | 16,375 | 0 |
-| XL | diamond_heavy | strategy | rebac_closure | build | build exceeded 1800 s | 1,840 | 1,800 | reduced | 48,081,380 | 26,712 | 0 |
+| scale | shape | session | scope | strategy | phase | reason | config_elapsed_s | build_elapsed_s | cap_kind | rows_built | rows_per_s | rows_staged |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| L | cyclic | phase7 | strategy | rebac_closure | build | build exceeded 1800 s | 1,808† | 1,800† | reduced | 27,814,562† | 15,452† | 0† |
+| L | cyclic | phase7 | config |  | mixed | time cap 36000 s exceeded | 36,000 |  |  |  |  |  |
+| XL | cyclic | rerun | strategy | rebac_closure | build | build exceeded 1800 s | 1,838 | 1,800 | reduced | 39,056,202 | 21,696 | 0 |
+| XL | cyclic | rerun | strategy | rbac | build | build exceeded 1800 s | 3,644 | 1,804 | reduced | 0 | 0.000 | 1,538,808 |
+| XL | deep_narrow | phase7 | strategy | rebac_closure | build | build exceeded 1800 s | 1,872 | 1,800 | reduced | 29,475,333 | 16,375 | 0 |
+| XL | diamond_heavy | rerun | strategy | rebac_closure | build | build exceeded 1800 s | 1,840 | 1,800 | reduced | 48,081,380 | 26,712 | 0 |
 
 **Finding (H3 holds).** The closure holds many rows per tuple, most on deep, cyclic and diamond graphs, and some builds did not finish within their caps: rebac_closure at L_cyclic; rebac_closure at XL_cyclic; rbac at XL_cyclic; rebac_closure at XL_deep_narrow; rebac_closure at XL_diamond_heavy [source: results/combined/tables/infeasible.md]. C's assignments are far smaller than the closure, as the table shows.
 
@@ -401,24 +401,24 @@ Table: every capped build and configuration, with its measured progress. [source
 
 Table: Strategy A's median check latency (ms) on the same checks in the reads and mixed phases. [source: results/combined/tables/phase_gap.md]
 
-| scale | shape | strategy | checks | reads_median_ms | mixed_median_ms | reads_over_mixed |
-|---|---|---|---|---|---|---|
-| S | shallow_wide | rebac_cte | 1,700 | 1.419 | 0.519 | 2.733 |
-| S | deep_narrow | rebac_cte | 1,700 | 2.072 | 0.773 | 2.681 |
-| S | cyclic | rebac_cte | 1,700 | 5.560 | 1.432 | 3.883 |
-| S | diamond_heavy | rebac_cte | 1,700 | 1.732 | 1.620 | 1.069 |
-| M | shallow_wide | rebac_cte | 1,700 | 1.747 | 0.409 | 4.271 |
-| M | deep_narrow | rebac_cte | 1,700 | 3.229 | 1.282 | 2.519 |
-| M | cyclic | rebac_cte | 1,700 | 3.300 | 1.325 | 2.491 |
-| M | diamond_heavy | rebac_cte | 1,700 | 2.173 | 0.823 | 2.640 |
-| L | shallow_wide | rebac_cte | 1,700 | 1.525 | 0.423 | 3.605 |
-| L | deep_narrow | rebac_cte | 1,700 | 3.895 | 1.374 | 2.835 |
-| L | cyclic | rebac_cte | 1,000† | 9.062† | 5.599† | 1.619† |
-| L | diamond_heavy | rebac_cte | 1,700 | 4.625 | 1.546 | 2.991 |
-| XL | shallow_wide | rebac_cte | 1,000 | 1.439 | 0.443 | 3.247 |
-| XL | deep_narrow | rebac_cte | 1,000 | 3.510 | 1.730 | 2.029 |
-| XL | cyclic | rebac_cte | 715 | 2.787 | 1.036 | 2.692 |
-| XL | diamond_heavy | rebac_cte | 1,000 | 2.900 | 1.782 | 1.628 |
+| scale | shape | session | strategy | checks | reads_median_ms | mixed_median_ms | reads_over_mixed |
+|---|---|---|---|---|---|---|---|
+| S | shallow_wide | phase7 | rebac_cte | 1,700 | 1.419 | 0.519 | 2.733 |
+| S | deep_narrow | phase7 | rebac_cte | 1,700 | 2.072 | 0.773 | 2.681 |
+| S | cyclic | phase7 | rebac_cte | 1,700 | 5.560 | 1.432 | 3.883 |
+| S | diamond_heavy | phase7 | rebac_cte | 1,700 | 1.732 | 1.620 | 1.069 |
+| M | shallow_wide | phase7 | rebac_cte | 1,700 | 1.747 | 0.409 | 4.271 |
+| M | deep_narrow | phase7 | rebac_cte | 1,700 | 3.229 | 1.282 | 2.519 |
+| M | cyclic | rerun | rebac_cte | 1,700 | 3.300 | 1.325 | 2.491 |
+| M | diamond_heavy | phase7 | rebac_cte | 1,700 | 2.173 | 0.823 | 2.640 |
+| L | shallow_wide | phase7 | rebac_cte | 1,700 | 1.525 | 0.423 | 3.605 |
+| L | deep_narrow | phase7 | rebac_cte | 1,700 | 3.895 | 1.374 | 2.835 |
+| L | cyclic | phase7 | rebac_cte | 1,000† | 9.062† | 5.599† | 1.619† |
+| L | diamond_heavy | phase7 | rebac_cte | 1,700 | 4.625 | 1.546 | 2.991 |
+| XL | shallow_wide | phase7 | rebac_cte | 1,000 | 1.439 | 0.443 | 3.247 |
+| XL | deep_narrow | phase7 | rebac_cte | 1,000 | 3.510 | 1.730 | 2.029 |
+| XL | cyclic | rerun | rebac_cte | 715 | 2.787 | 1.036 | 2.692 |
+| XL | diamond_heavy | rerun | rebac_cte | 1,000 | 2.900 | 1.782 | 1.628 |
 
 **The mechanism.** A's check is a PL/pgSQL function whose queries go through PostgreSQL's plan cache. For each session, PostgreSQL either re-plans those queries on every call for the actual parameter values (a *custom plan*) or reuses one *generic plan*, and with the default `plan_cache_mode = auto` it chooses between them from the planner's cost estimates. Those estimates depend on how much of the tuple table the visibility map marks all-visible. Right after `VACUUM` every page is all-visible, and PostgreSQL keeps re-planning A's recursive query on every call; after writes, part of the table is no longer all-visible, the estimates change, and PostgreSQL switches to reusing the generic plan. Re-planning costs more than the query itself. The harness measured A's reads phase right after `VACUUM ANALYZE` (re-planning) and its mixed phase after the write phase (plan reuse): that is the gap.
 
@@ -471,24 +471,24 @@ The crossover is stated once for each of A's plan modes. A's margin is the secon
 
 Table: per configuration, which strategy is fastest at each read:write ratio, and between which ratios A becomes the fastest. [source: results/combined/tables/crossover_bracket.md]
 
-| scale | shape | 1000:1 | 100:1 | 10:1 | 1:1 | measured | conservative | A_reads_over_mixed |
-|---|---|---|---|---|---|---|---|---|
-| S | shallow_wide | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.733 |
-| S | deep_narrow | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.681 |
-| S | cyclic | other | other | other | A within gap | between 10:1 and 1:1 | A fastest at no ratio | 3.883 |
-| S | diamond_heavy | other | other | other | A robust | between 10:1 and 1:1 | between 10:1 and 1:1 | 1.069 |
-| M | shallow_wide | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 4.271 |
-| M | deep_narrow | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.519 |
-| M | cyclic | other | other | other | A within gap | between 10:1 and 1:1 | A fastest at no ratio | 2.491 |
-| M | diamond_heavy | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.640 |
-| L | shallow_wide | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 3.605 |
-| L | deep_narrow | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.835 |
-| L | cyclic | other | n/a |  |  | A fastest at no ratio | A fastest at no ratio | 1.619† |
-| L | diamond_heavy | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.991 |
-| XL | shallow_wide | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 3.247 |
-| XL | deep_narrow | other | other | other | A robust | between 10:1 and 1:1 | between 10:1 and 1:1 | 2.029 |
-| XL | cyclic | n/a | n/a | n/a | n/a | n/a (fewer than two complete strategies) | n/a (fewer than two complete strategies) | 2.692 |
-| XL | diamond_heavy | other | other | other | A robust | between 10:1 and 1:1 | between 10:1 and 1:1 | 1.628 |
+| scale | shape | session | 1000:1 | 100:1 | 10:1 | 1:1 | measured | conservative | A_reads_over_mixed |
+|---|---|---|---|---|---|---|---|---|---|
+| S | shallow_wide | phase7 | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.733 |
+| S | deep_narrow | phase7 | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.681 |
+| S | cyclic | phase7 | other | other | other | A within gap | between 10:1 and 1:1 | A fastest at no ratio | 3.883 |
+| S | diamond_heavy | phase7 | other | other | other | A robust | between 10:1 and 1:1 | between 10:1 and 1:1 | 1.069 |
+| M | shallow_wide | phase7 | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 4.271 |
+| M | deep_narrow | phase7 | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.519 |
+| M | cyclic | rerun | other | other | other | A within gap | between 10:1 and 1:1 | A fastest at no ratio | 2.491 |
+| M | diamond_heavy | phase7 | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.640 |
+| L | shallow_wide | phase7 | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 3.605 |
+| L | deep_narrow | phase7 | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.835 |
+| L | cyclic | phase7 | other | n/a |  |  | A fastest at no ratio | A fastest at no ratio | 1.619† |
+| L | diamond_heavy | phase7 | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 2.991 |
+| XL | shallow_wide | phase7 | other | other | A within gap | A robust | between 100:1 and 10:1 | between 10:1 and 1:1 | 3.247 |
+| XL | deep_narrow | phase7 | other | other | other | A robust | between 10:1 and 1:1 | between 10:1 and 1:1 | 2.029 |
+| XL | cyclic | rerun | n/a | n/a | n/a | n/a | n/a (fewer than two complete strategies) | n/a (fewer than two complete strategies) | 2.692 |
+| XL | diamond_heavy | rerun | other | other | other | A robust | between 10:1 and 1:1 | between 10:1 and 1:1 | 1.628 |
 
 Table: how many configurations fall in each crossover bracket. [source: results/combined/tables/crossover_bracket_summary.md]
 
@@ -510,12 +510,12 @@ Table: how many configurations fall in each crossover bracket. [source: results/
 
 Table: total time (s) of each mixed sequence at M_shallow_wide, complete sequences only. [source: results/combined/tables/summary_mixed.md § M, shallow_wide]
 
-| scale | shape | ratio | A_total_s | B_total_s | C_total_s | order | margin | A_reads_over_mixed | A_win_exceeds_A_gap |
-|---|---|---|---|---|---|---|---|---|---|
-| M | shallow_wide | 1000:1 | 1.420 | 0.406 | 0.426 | B < C < A | 1.050 | 4.271 |  |
-| M | shallow_wide | 100:1 | 1.472 | 0.592 | 0.606 | B < C < A | 1.024 | 4.271 |  |
-| M | shallow_wide | 10:1 | 1.403 | 2.231 | 2.092 | A < C < B | 1.491 | 4.271 | False |
-| M | shallow_wide | 1:1 | 1.195 |  | 14.8 | A < C | 12.4 | 4.271 | True |
+| scale | shape | session | ratio | A_total_s | B_total_s | C_total_s | order | margin | A_reads_over_mixed | A_win_exceeds_A_gap |
+|---|---|---|---|---|---|---|---|---|---|---|
+| M | shallow_wide | phase7 | 1000:1 | 1.420 | 0.406 | 0.426 | B < C < A | 1.050 | 4.271 |  |
+| M | shallow_wide | phase7 | 100:1 | 1.472 | 0.592 | 0.606 | B < C < A | 1.024 | 4.271 |  |
+| M | shallow_wide | phase7 | 10:1 | 1.403 | 2.231 | 2.092 | A < C < B | 1.491 | 4.271 | False |
+| M | shallow_wide | phase7 | 1:1 | 1.195 |  | 14.8 | A < C | 12.4 | 4.271 | True |
 
 ### Consistency (H5)
 
@@ -552,6 +552,7 @@ The materialized strategies also have a feasibility limit that A does not: these
 - **Single node, synthetic data.** One laptop, one PostgreSQL instance, generated graphs; no replication, network latency or real workloads.
 - **Battery.** Parts of L_cyclic were measured on battery, marked †; they were not re-run.
 - **Two harness versions.** M_cyclic, XL_cyclic, XL_diamond_heavy were re-run with the fixed harness; the other configurations come from the Phase 7 harness, whose undo retries removed the statement timeout. Writes over the limit are reclassified as timeouts in all configurations, but in the Phase 7 configurations writes after a retry still ran where the fixed harness would have skipped them.
+- **Session-to-session variance.** The results come from two benchmark sessions, Phase 7 and the re-run (the session column of the per-configuration tables). Within a configuration all three strategies ran in the same session, interleaved in rotated blocks, so they were measured under the same conditions. Absolute latencies compared across configurations from different sessions may differ by more than the effects being compared. M_cyclic, measured in both sessions, shows the size of the difference. Its closure build took 519.0 s in Phase 7 [source: results/tables/summary_storage.md § M, cyclic] and 144.2 s in the re-run [source: results/combined/tables/summary_storage.md § M, cyclic], in a load phase that ran wholly on mains power in both sessions [source: results/tables/power_by_phase.md § M, cyclic, load] [source: results/combined/tables/power_by_phase.md § M, cyclic, load]. Its median checks took 4.296, 0.239 and 0.251 ms (A, B, C) in Phase 7 [source: results/tables/summary_checks.md § M, cyclic] and 3.212, 0.089 and 0.093 ms in the re-run [source: results/combined/tables/summary_checks.md § M, cyclic]; the Phase 7 reads phase ran 11.0 of its 65.7 minutes on battery [source: results/tables/power_by_phase.md § M, cyclic, reads]. The difference was not the same for every strategy: C's median over B's was 1.049 and 1.051, A's over B's 18.0 and 36.3 [source: results/tables/summary_checks.md § M, cyclic] [source: results/combined/tables/summary_checks.md § M, cyclic], so even ratios between strategies can shift between sessions. In every re-run configuration the strategies' median checks kept the same order in both sessions; the measured mixed-phase crossover changed at M_cyclic from "A fastest at no ratio" to "between 10:1 and 1:1" [source: results/tables/crossover_bracket.md § M, cyclic] [source: results/combined/tables/crossover_bracket.md § M, cyclic].
 - **Plan-cache sensitivity.** A's reads-phase latencies were measured with re-planning on every call and its mixed-phase totals with plan reuse; the crossover with re-planning is an estimate. The investigation covered one configuration.
 - **Skipped verifications.** The full closure verification was skipped where the build took longer than the limit (L_deep_narrow (rebac_closure); L_diamond_heavy (rebac_closure); XL_shallow_wide (rebac_closure)); every benchmarked check there was still compared with the oracle.
 - **Reduced XL counts and caps.** XL used fewer operations than the other scales, and several builds had a reduced attempt; their results are measured progress, not completed builds.

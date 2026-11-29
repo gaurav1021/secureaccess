@@ -26,6 +26,7 @@ Known limitations
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from collections.abc import Callable
@@ -81,6 +82,14 @@ class Report:
         self.tables: dict[str, Table] = {}
         power = self.t("power_by_phase")
         self.battery = {(r["scale"], r["shape"], r["phase"]) for r in power.rows if r["on_battery"] != "none"}
+        # benchmark session of each configuration ("phase7" or "rerun"), from a combined directory's
+        # manifest; empty for a single-session results directory
+        mpath = results / "manifest.json"
+        manifest = json.loads(mpath.read_text(encoding="utf-8")) if mpath.exists() else {}
+        self.manifest = manifest
+        self.session = {tag: cfg["run"] for tag, cfg in manifest.get("configurations", {}).items()}
+        if len(set(self.session.values())) < 2:
+            self.session = {}
 
     def t(self, name: str) -> Table:
         if name not in self.tables:
@@ -125,7 +134,14 @@ class Report:
 
     def render(self, name: str, caption: str, columns: list[str], rows: list[dict[str, str]],
                phase: Callable[[dict[str, str]], str | None] | str | None, filt: tuple[str, ...] = ()) -> str:
-        """Caption (with the citation) + a Markdown table of `columns` copied from `rows`."""
+        """Caption (with the citation) + a Markdown table of `columns` copied from `rows`. When the
+        results combine two benchmark sessions, a per-configuration table (scale and shape columns)
+        gets a "session" column after "shape", taken from the manifest."""
+        if self.session and "scale" in columns and "shape" in columns and "run" not in columns:
+            i = columns.index("shape") + 1
+            columns = columns[:i] + ["session"] + columns[i:]
+            rows = [{**r, "session": self.session.get(f"{r.get('scale', '')}_{r.get('shape', '')}", "")}
+                    for r in rows]
         lines = [f"{caption} {self.src(name, *filt)}", "",
                  "| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
         aggregate: set[str] = set()
@@ -542,6 +558,80 @@ def v2_context(rep: Report, c: dict[str, str]) -> None:
     c["cross_replan_short"] = brackets("conservative", lists=False)
     c["src_cross_measured"] = rep.src("crossover_bracket_summary", "measured")
     c["src_cross_conservative"] = rep.src("crossover_bracket_summary", "conservative")
+    session_context(rep, c)
+
+
+def session_context(rep: Report, c: dict[str, str]) -> None:
+    """report-v2.1: the session-to-session limitation. Compares a configuration measured in both
+    sessions (Phase 7 in the base directory, the re-run in this one), cell by cell from the two
+    directories' generated tables."""
+    c["session_note"] = ""
+    c["session_limitation"] = ""
+    if not rep.session:
+        return
+    confs = rep.manifest["configurations"]
+    rerun = [t for t, v in confs.items() if v["run"] == "rerun"]
+    base_dir = ROOT / next(v["source"] for v in confs.values() if v["run"] != "rerun")
+    base_rel = base_dir.resolve().relative_to(ROOT).as_posix()
+
+    def tb(d: Path, name: str) -> Table:
+        return Table(d / "tables" / f"{name}.md")
+
+    def cite(rel: str, name: str, *filt: str) -> str:
+        return f"[source: {rel}/tables/{name}.md{' § ' + ', '.join(filt) if filt else ''}]"
+    here = rep.results
+
+    def order(row: dict[str, str]) -> list[str]:
+        v = {k: num(row[f"{k}_p50_ms"]) for k in ("A", "B", "C")}
+        return sorted((k for k in v if v[k] is not None), key=lambda k: v[k])  # type: ignore[arg-type,return-value]
+    same_order = all(order(tb(base_dir, "summary_checks").one(scale=t.split("_", 1)[0], shape=t.split("_", 1)[1]))
+                     == order(tb(here, "summary_checks").one(scale=t.split("_", 1)[0], shape=t.split("_", 1)[1]))
+                     for t in rerun)
+    cb_base, cb_here = tb(base_dir, "crossover_bracket"), tb(here, "crossover_bracket")
+    moved = []
+    for t in rerun:
+        s, h = t.split("_", 1)
+        a, b = cb_base.one(scale=s, shape=h)["measured"], cb_here.one(scale=s, shape=h)["measured"]
+        if a != b:
+            moved.append(f"at {t} from \"{a}\" to \"{b}\" {cite(base_rel, 'crossover_bracket', s, h)} "
+                         f"{rep.src('crossover_bracket', s, h)}")
+    # the example: a re-run configuration where all three strategies completed in both sessions
+    ex = next((t for t in rerun if all(
+        num(tb(d, "summary_checks").one(scale=t.split("_", 1)[0], shape=t.split("_", 1)[1])[f"{k}_p50_ms"]) is not None
+        for d in (base_dir, here) for k in ("A", "B", "C"))), None)
+    c["session_note"] = (" The configurations therefore come from two benchmark sessions; the session column of "
+                         "the per-configuration tables says which (phase7 or rerun).")
+    text = ("- **Session-to-session variance.** The results come from two benchmark sessions, Phase 7 and the "
+            "re-run (the session column of the per-configuration tables). Within a configuration all three "
+            "strategies ran in the same session, interleaved in rotated blocks, so they were measured under the "
+            "same conditions. Absolute latencies compared across configurations from different sessions may "
+            "differ by more than the effects being compared.")
+    if ex:
+        s, h = ex.split("_", 1)
+        b0, b1 = tb(base_dir, "summary_checks").one(scale=s, shape=h), tb(here, "summary_checks").one(scale=s, shape=h)
+        st0, st1 = tb(base_dir, "summary_storage").one(scale=s, shape=h), tb(here, "summary_storage").one(scale=s, shape=h)
+        p0 = {r["phase"]: r for r in tb(base_dir, "power_by_phase").where(scale=s, shape=h)}
+        p1 = {r["phase"]: r for r in tb(here, "power_by_phase").where(scale=s, shape=h)}
+        load_mains = p0["load"]["on_battery"] == "none" and p1["load"]["on_battery"] == "none"
+        text += (f" {ex}, measured in both sessions, shows the size of the difference. Its closure build took "
+                 f"{st0['closure_build_s']} s in Phase 7 {cite(base_rel, 'summary_storage', s, h)} and "
+                 f"{st1['closure_build_s']} s in the re-run {rep.src('summary_storage', s, h)}"
+                 + (f", in a load phase that ran wholly on mains power in both sessions "
+                    f"{cite(base_rel, 'power_by_phase', s, h, 'load')} {rep.src('power_by_phase', s, h, 'load')}"
+                    if load_mains else "") + ". "
+                 f"Its median checks took {b0['A_p50_ms']}, {b0['B_p50_ms']} and {b0['C_p50_ms']} ms (A, B, C) in "
+                 f"Phase 7 {cite(base_rel, 'summary_checks', s, h)} and {b1['A_p50_ms']}, {b1['B_p50_ms']} and "
+                 f"{b1['C_p50_ms']} ms in the re-run {rep.src('summary_checks', s, h)}; the Phase 7 reads phase "
+                 f"ran {p0['reads']['battery_minutes']} of its {p0['reads']['minutes']} minutes on battery "
+                 f"{cite(base_rel, 'power_by_phase', s, h, 'reads')}. The difference was not the same for every "
+                 f"strategy: C's median over B's was {b0['C_over_B_p50']} and {b1['C_over_B_p50']}, A's over B's "
+                 f"{b0['A_over_B_p50']} and {b1['A_over_B_p50']} "
+                 f"{cite(base_rel, 'summary_checks', s, h)} {rep.src('summary_checks', s, h)}, so even ratios "
+                 f"between strategies can shift between sessions.")
+    text += (" In every re-run configuration the strategies' median checks kept the same order in both sessions"
+             if same_order else " The order of the strategies' median checks changed in at least one re-run configuration")
+    text += ("; the measured mixed-phase crossover changed " + "; ".join(moved) + "." if moved else ".")
+    c["session_limitation"] = text
 
 
 def verdicts(rep: Report, c: dict[str, str]) -> None:

@@ -1,5 +1,21 @@
 # SecureAccess — Progress Log
 
+## 2026-11-29 — report-v2.1: session-to-session variance; rerun merged into main
+
+### M_cyclic: Phase 7 versus re-run
+- In Phase 7, M_cyclic's load phase (8.8 min) ran wholly on mains power; its reads phase (65.7 min) ran its last 11.0 min on battery (`results/tables/power_by_phase.md`), and its writes and most of its mixed phase on battery.
+- The battery period did not cover the Phase 7 checks. The reads phase runs, per repetition, the checks (blocks 0–19), then the lookups (20–21), then the expands (22–23). Summing the recorded latencies in that order puts the last check at minute 47.1 of the phase (48.4 at most, counting all 1.3 min of client overhead), before the battery period began at minute 54.7. The battery tail fell on the last repetition's lookups and expands. B's and C's Phase 7 check medians are flat across the three repetitions (0.229–0.265 ms), and Phase 7's other M configurations, whose reads phases ran wholly on mains, show 0.188–0.247 ms; the re-run shows 0.087–0.110 ms.
+- So the 63 % drop in B's and C's check p50 (0.239/0.251 → 0.089/0.093 ms) and the closure build's drop (519 s → 144 s, both on mains) are session-to-session differences, not battery effects. The cause of the session difference was not determined.
+- The effect is not uniform across strategies: A's check p50 fell 25 % (4.296 → 3.212 ms), so A/B went from 18.0 to 36.3 while C/B stayed at 1.05. Within each re-run configuration the order of the strategies' median checks was the same in both sessions, but M_cyclic's measured mixed-phase bracket changed.
+
+### Built
+- `build_report.py`: per-configuration tables get a `session` column (`phase7` / `rerun`, from the manifest) when the results combine two sessions; a new limitation, "Session-to-session variance", built from the two directories' tables with citations.
+- Branch `rerun` merged into `main` (fast-forward); tag `report-v2.1`.
+
+### Test results
+- `pytest`: **427 passed**.
+- `check_report_numbers.py --results-dir results/combined`: 37 tables, 0 differ; 1,284 numbers in 46 units checked, 0 problems.
+
 ## 2026-11-29 — Re-run, Strategy A plan-cache investigation, report-v2
 
 Branch `rerun`, started from tag `report-v1` (the user's choice; `report-v1.1` did not exist). Nothing under `results/` was modified; new output is in `results/rerun/` and `results/combined/`. `report-v1` remains the fallback.
