@@ -308,7 +308,9 @@ def tables_match_raw(results: Path) -> int:
         kept_names = {p.name for p in (results / "tables").glob("*.md")}
         for fresh in fresh_tables:
             kept = results / "tables" / fresh.name
-            if not kept.exists() or kept.read_bytes() != fresh.read_bytes():
+            # line endings normalized: a Windows checkout (core.autocrlf) stores the tables with CRLF
+            if not kept.exists() or (kept.read_bytes().replace(b"\r\n", b"\n")
+                                     != fresh.read_bytes().replace(b"\r\n", b"\n")):
                 print(f"FAIL {kept.relative_to(ROOT) if kept.is_relative_to(ROOT) else kept} differs from a "
                       f"regeneration from raw")
                 bad += 1

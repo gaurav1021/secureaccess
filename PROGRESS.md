@@ -44,6 +44,12 @@ The user decided not to re-run the battery-affected configurations and to write 
 ### Test results
 - `pytest`: **420 passed**.
 - `check_report_numbers.py`: 33 tables regenerated identically; 1,196 numbers in 34 units checked; 0 problems.
+- **Clean-clone reproduction** (no benchmark run, no database):
+  - `0af540e` was cloned into a new empty folder (Windows checkout with `core.autocrlf=true`).
+  - Only the README steps were followed: venv, `pip install`, `secureaccess.analysis results`, `make_report_figures.py --results results`, `build_report.py --results results`, `check_report_numbers.py`.
+  - The check exited with 0.
+  - `git status` in the clone listed no modified or new files, so every regenerated table, figure, the figure-3 values and `report/report.md` match the commit.
+  - Follow-up: the checker's table comparison now ignores line endings, so it also passes on a CRLF checkout before step 2 rewrites the tables.
 
 ## 2026-11-28 — Phase 7: full benchmark run (S, M, L, XL)
 
