@@ -26,7 +26,7 @@ Citation rules (what the report must follow)
       reference markers like [3], read:write ratio labels like 100:1, and the words
       "Figure N" / "Table N" / "Section N". Headings must not contain numbers.
 
-Usage:  python scripts/check_report_numbers.py [report/report.md]
+Usage:  python scripts/check_report_numbers.py [report/report.md] [--results results]
 Exit code 0 when every number is traced; 1 otherwise (each failure is printed).
 
 Known limitations
@@ -164,7 +164,8 @@ def parse_citations(text: str) -> list[Citation]:
 def units(markdown: str) -> list[Unit]:
     lines = markdown.splitlines()
     out: list[Unit] = []
-    i, in_refs, lead: list[Citation] = 0, False, []
+    i, in_refs = 0, False
+    lead: list[Citation] = []
     last_cites: list[Citation] = []
     while i < len(lines):
         ln = lines[i]
@@ -288,30 +289,46 @@ def check(report: Path) -> int:
     return 1 if problems else 0
 
 
-def tables_match_raw() -> int:
-    """Regenerate the tables from results/raw and compare them with results/tables."""
+def tables_match_raw(results: Path) -> int:
+    """Regenerate the tables from <results>/raw (plus env.json, logs/ and power_events.csv, the other
+    inputs of secureaccess.analysis) and compare them with <results>/tables."""
+    import shutil
     with tempfile.TemporaryDirectory() as tmp:
         tmp_results = Path(tmp) / "results"
-        (tmp_results / "raw").mkdir(parents=True)
-        # analysis reads <results>/raw and <results>/env.json only; link them in by copying
-        import shutil
-        shutil.copytree(ROOT / "results" / "raw", tmp_results / "raw", dirs_exist_ok=True)
-        shutil.copy2(ROOT / "results" / "env.json", tmp_results / "env.json")
+        shutil.copytree(results / "raw", tmp_results / "raw")
+        for name in ("env.json", "power_events.csv"):
+            if (results / name).exists():
+                shutil.copy2(results / name, tmp_results / name)
+        if (results / "logs").exists():
+            shutil.copytree(results / "logs", tmp_results / "logs")
         subprocess.run([sys.executable, "-m", "secureaccess.analysis", str(tmp_results)], cwd=ROOT, check=True,
                        stdout=subprocess.DEVNULL)
         bad = 0
-        for fresh in sorted((tmp_results / "tables").glob("*.md")):
-            kept = ROOT / "results" / "tables" / fresh.name
+        fresh_tables = sorted((tmp_results / "tables").glob("*.md"))
+        kept_names = {p.name for p in (results / "tables").glob("*.md")}
+        for fresh in fresh_tables:
+            kept = results / "tables" / fresh.name
             if not kept.exists() or kept.read_bytes() != fresh.read_bytes():
-                print(f"FAIL results/tables/{fresh.name} differs from a regeneration from results/raw")
+                print(f"FAIL {kept.relative_to(ROOT) if kept.is_relative_to(ROOT) else kept} differs from a "
+                      f"regeneration from raw")
                 bad += 1
-        print(f"{len(list((tmp_results / 'tables').glob('*.md')))} tables regenerated from results/raw; {bad} differ")
+        for extra in sorted(kept_names - {p.name for p in fresh_tables}):
+            print(f"FAIL tables/{extra} is not produced by the analysis (stale file)")
+            bad += 1
+        print(f"{len(fresh_tables)} tables regenerated from raw; {bad} differ")
         return 1 if bad else 0
 
 
 def main(argv: list[str]) -> int:
-    report = Path(argv[1]) if len(argv) > 1 else ROOT / "report" / "report.md"
-    rc = tables_match_raw()
+    """Usage: check_report_numbers.py [report.md] [--results <results-directory>]"""
+    args = list(argv[1:])
+    results = ROOT / "results"
+    if "--results" in args:
+        i = args.index("--results")
+        results = Path(args[i + 1]).resolve()
+        del args[i:i + 2]
+    report = Path(args[0]) if args else ROOT / "report" / "report.md"
+    rc = tables_match_raw(results)
     return check(report) or rc
 
 

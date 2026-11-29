@@ -2,11 +2,47 @@
 
 A relationship-based (Zanzibar-style) authorization engine in PostgreSQL. This is a graduate database-systems research proof of concept, not a replacement for Zanzibar, OpenFGA, SpiceDB, Entra ID or Okta.
 
-The project is under construction; see `PROGRESS.md` for status.
+The report is `report/report.md`, generated from the committed benchmark results in `results/`. `PROGRESS.md` is the development log.
 
-## Setup (Windows, PowerShell, PostgreSQL 18)
+## Regenerating the tables, figures and report (no database needed)
 
-1. Create the virtual environment and install the package:
+Everything in the report can be regenerated from the committed raw results without PostgreSQL and without running any benchmark. On Windows with PowerShell:
+
+1. Create the virtual environment and install the package (any Python from 3.12 up):
+
+   ```powershell
+   py -3.14 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   .\.venv\Scripts\python.exe -m pip install -e .
+   ```
+
+2. Regenerate the tables and figures from `results/raw`, `results/env.json`, `results/logs` and `results/power_events.csv`:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m secureaccess.analysis results
+   .\.venv\Scripts\python.exe scripts\make_report_figures.py --results results
+   ```
+
+   The first command writes `results/tables/*.md` and `results/figures/*.png`; the second writes `report/figures/` (three report figures and the values plotted in figure 3).
+
+3. Rebuild the report and check every number in it:
+
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\build_report.py --results results
+   .\.venv\Scripts\python.exe scripts\check_report_numbers.py
+   ```
+
+   `build_report.py` fills `report/report_template.md` with numbers copied from the generated tables and writes `report/report.md`; numbers measured while the machine ran on battery are marked with a dagger. `check_report_numbers.py` regenerates every table from `results/raw` into a temporary directory and requires it to be identical to `results/tables/`, then checks that every number in the report appears in the source it cites. It exits with 0 when everything matches.
+
+4. Check that nothing changed: `git status` should list no modified files under `results/`, `report/figures/` or `report/report.md`.
+
+To build the report from another results directory (for example a new benchmark run written with `--out results2`), pass `--results results2` to the three scripts and to `secureaccess.analysis`.
+
+## Setting up the database (for tests and benchmarks)
+
+Windows, PowerShell, PostgreSQL 18.
+
+1. Create the virtual environment and install the package (as above):
 
    ```powershell
    py -3.14 -m venv .venv
@@ -119,7 +155,7 @@ The harness runs only against `secureaccess_bench`, and every configuration **re
 ```
 
 - **Profiles:**
-  - `full` follows the methodology: 5,000 checks with 500 warm-up operations, 3 repetitions, 500 lookups and 500 expands, 100 write pairs per write type, mixed ratios 1000:1 to 1:1, and a 30 s statement timeout per operation.
+  - `full` follows the methodology: 5,000 checks with 500 warm-up operations, 3 repetitions, 500 lookups and 500 expands, 100 write pairs per write type, mixed ratios 1000:1 to 1:1, and a 30 s statement timeout per operation. L and XL use fewer lookups and expands, and XL fewer checks, write pairs and mixed operations, plus their own caps; `results/tables/profile.md` lists the effective values per scale.
   - `smoke` runs the same phases with small counts, for testing the harness.
 - **Shapes:** `shallow_wide`, `deep_narrow`, `cyclic`, `diamond_heavy`.
 - **Scales:** S, M, L, XL, at about 10³, 10⁴, 10⁵ and 10⁶ tuples.
@@ -137,5 +173,6 @@ The harness runs only against `secureaccess_bench`, and every configuration **re
 - **Analysis:** `.\.venv\Scripts\python.exe -m secureaccess.analysis <output-dir>` writes Markdown tables to `<output-dir>\tables\` and PNG figures to `<output-dir>\figures\`, from the raw CSVs only.
 - **Environment for meaningful timings:**
   - The harness refuses to start on battery power (`--allow-battery` overrides this and is recorded), and while a PostgreSQL setting waits for a restart.
+  - It records the power source only before and after each configuration; it does not watch it during one. In the committed run the laptop switched to battery several times; `results/power_events.csv` holds the Windows power events, and the report marks every affected number. Export the events after a run with `Get-WinEvent -FilterHashtable @{LogName='System'; Id=105}` and keep the harness's console output in `results/logs/run_<scale>.log` (the report's power overlay needs both).
   - Keep the machine awake and close other heavy applications.
   - On hybrid CPUs (performance and efficiency cores) the Windows power mode affects latency. The active power plan and the CPU load are recorded before and after every configuration.

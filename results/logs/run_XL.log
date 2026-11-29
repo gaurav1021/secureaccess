@@ -1,0 +1,43 @@
+[2026-11-28 08:53:33] LAUNCHER starting XL
+[08:53:41] XL_shallow_wide: generate
+[08:53:43] XL_shallow_wide: load (964372 tuples)
+[09:34:22] XL_shallow_wide: workloads (available: ['rebac_cte', 'rebac_closure', 'rbac'])
+[09:34:29] XL_shallow_wide: reads
+[09:34:41] XL_shallow_wide: writes
+[09:35:09] XL_shallow_wide: mixed
+[09:35:29] XL_shallow_wide: consistency
+[09:35:36] XL_shallow_wide: plans
+[09:35:36] XL_shallow_wide: verify
+[09:37:44] XL_shallow_wide: completed
+[09:37:44] XL_deep_narrow: generate
+[09:37:46] XL_deep_narrow: load (960000 tuples)
+[10:17:54] XL_deep_narrow: workloads (available: ['rebac_cte', 'rbac'])
+[10:18:02] XL_deep_narrow: reads
+[10:18:33] XL_deep_narrow: writes
+[10:19:08] XL_deep_narrow: mixed
+[10:19:35] XL_deep_narrow: consistency
+[10:19:39] XL_deep_narrow: plans
+[10:19:39] XL_deep_narrow: verify
+[10:26:35] XL_deep_narrow: completed
+[10:26:35] XL_cyclic: generate
+[10:26:37] XL_cyclic: load (968993 tuples)
+[11:27:54] XL_cyclic: workloads (available: ['rebac_cte'])
+[11:28:50] XL_cyclic: reads
+[14:17:43] XL_cyclic: writes
+[14:17:44] XL_cyclic: mixed
+[16:43:21] XL_cyclic: consistency
+[16:43:24] XL_cyclic: plans
+[16:43:54] XL_cyclic: verify
+[16:43:56] XL_cyclic: completed
+[16:43:57] XL_diamond_heavy: generate
+[16:43:58] XL_diamond_heavy: load (972543 tuples)
+[17:22:45] XL_diamond_heavy: workloads (available: ['rebac_cte', 'rbac'])
+[17:22:50] XL_diamond_heavy: reads
+[17:23:51] XL_diamond_heavy: writes
+[17:24:50] XL_diamond_heavy: mixed
+[17:25:49] XL_diamond_heavy: consistency
+[17:25:54] XL_diamond_heavy: plans
+[17:25:54] XL_diamond_heavy: verify
+[17:31:53] XL_diamond_heavy: completed
+[2026-11-28 17:31:55] LAUNCHER XL exit code 0
+[2026-11-28 17:31:55] LAUNCHER all requested scales finished

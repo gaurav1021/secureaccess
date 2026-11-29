@@ -23,6 +23,7 @@ Known limitations:
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -465,7 +466,7 @@ def tables_status_totals(frames: dict[str, pd.DataFrame], out: Path) -> None:
     for col in t.columns[2:]:
         t[col] = pd.array(t[col], dtype="Int64")
     write_table(out, "status_totals", "Operations by phase and status, all configurations", [
-        "Every recorded operation, including warm-up-free timed operations of every repetition. Empty = 0.",
+        "Every recorded timed operation of every repetition (warm-up operations are not recorded). Empty = 0.",
     ], t)
 
 
@@ -482,6 +483,7 @@ def table_environment(results: Path, out: Path) -> None:
         ("cpu", env["machine"].get("cpu")), ("cores / logical", f'{env["machine"].get("cores")} / {env["machine"].get("logical_processors")}'),
         ("ram_gb", env["machine"].get("ram_gb")), ("os", f'{env["machine"].get("os")} {env["machine"].get("os_version")}'),
         ("postgresql", env["postgresql"]["version"].split(",")[0]),
+        ("python", env.get("python")),
         ("driver", f'psycopg {env["driver"]["psycopg"]} ({env["driver"]["implementation"]}), libpq {env["driver"]["libpq_version"]}'),
         ("git", f'{env["git"]["commit"]}{" (dirty)" if env["git"]["dirty"] else ""}'),
         ("profile", env["profile"]["name"]), ("power at start", json.dumps(env.get("power_at_start"))),
@@ -570,19 +572,20 @@ def summary_writes(writes: pd.DataFrame, out: Path, timeout_s: float | None = No
     if timeout_s is not None:
         slow = ok[ok.ms > timeout_s * 1000].groupby(["scale", "shape", "op_type", "strategy"], observed=True).size()
         n_ok = ok.groupby(["scale", "shape", "op_type", "strategy"], observed=True).size()
-        for strategy in ("rebac_closure", "rbac"):
-            t[f"{SHORT[strategy]}_ok_over_timeout"] = pd.array(
+        for strategy in STRATEGY_ORDER:
+            t[f"{SHORT[strategy]}_over_limit"] = pd.array(
                 [int(slow.get((r.scale, r.shape, r.op_type, strategy), 0)) if (r.scale, r.shape, r.op_type, strategy) in n_ok
                  else pd.NA for r in t.itertuples()], dtype="Int64")
             t[f"{SHORT[strategy]}_n_ok"] = pd.array(
                 [int(n_ok.get((r.scale, r.shape, r.op_type, strategy), 0)) if (r.scale, r.shape, r.op_type, strategy) in n_ok
                  else pd.NA for r in t.itertuples()], dtype="Int64")
-        cols += ["B_n_ok", "B_ok_over_timeout", "C_n_ok", "C_ok_over_timeout"]
+        cols += ["A_n_ok", "A_over_limit", "B_n_ok", "B_over_limit", "C_n_ok", "C_over_limit"]
     write_table(out, "summary_writes", "Summary: write latency per strategy (ms), the 'do' half of each pair", [
         "p50 over completed writes of all repetitions. *_mean_derived_rows: mean closure rows (B) or "
         "user_roles + role_permissions rows (C) inserted plus deleted per completed write. *_not_ok: timeouts.",
-        "*_n_ok: completed writes; *_ok_over_timeout: completed writes whose client-side latency exceeded the "
-        "profile's statement_timeout (the timeout bounds statement execution in the server, not the whole call).",
+        "*_n_ok: completed writes; *_over_limit: completed writes whose client-side time exceeded the profile's "
+        "statement_timeout (labelled over_limit; see over_limit.md). The timeout bounds statement execution in the "
+        "server; work done at commit is not covered by it.",
     ], t[cols])
 
 
@@ -694,6 +697,292 @@ def summary_consistency(cons: pd.DataFrame, out: Path) -> None:
     ], pd.DataFrame(rows))
 
 
+
+# --- run context: profile, design constants, timeline and power, over-limit writes, crossover ----
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PHASES = ["load", "reads", "writes", "mixed", "consistency", "plans", "verify"]
+
+
+def table_profile(results: Path, out: Path) -> None:
+    """The effective benchmark profile per scale (env.json: base values plus scale overrides)."""
+    env_path = results / "env.json"
+    if not env_path.exists():
+        return
+    prof = json.loads(env_path.read_text(encoding="utf-8")).get("profile", {})
+    keys = ["checks", "reps", "warmup", "lookups", "expands", "writes_per_type", "mixed_ops", "statement_timeout_s",
+            "timeout_skip_after", "config_time_cap_s", "build_time_cap_s", "build_timeout_s", "disk_cap_gb",
+            "verify_max_build_s"]
+    rows = []
+    for scale in SCALE_ORDER:
+        eff = {**prof, **prof.get("scale_overrides", {}).get(scale, {})}
+        row: dict[str, object] = {"scale": scale}
+        row.update({k: eff.get(k) for k in keys})
+        row["ratios"] = ", ".join(f"{r}:1" for r in eff.get("ratios", []))
+        row["reduced_build_caps"] = ", ".join(f"{k} {v} s" for k, v in sorted(eff.get("build_cap_overrides", {}).items()))
+        rows.append(row)
+    write_table(out, "profile", f"Benchmark profile per scale (results/env.json, profile {prof.get('name')!r})", [
+        "Effective values: the profile's base values with each scale's overrides applied.",
+    ], pd.DataFrame(rows))
+
+
+def table_design(out: Path) -> None:
+    """Design constants read from the SQL sources (the values the benchmarked code ran with)."""
+    text = (REPO_ROOT / "sql" / "rebac_cte" / "010_traversal.sql").read_text(encoding="utf-8")
+    m = re.search(r"current_setting\('rebac_cte\.max_depth', true\), ''\)::integer, (\d+)\)", text)
+    rows = [{"constant": "rebac_cte.max_depth (default)", "value": int(m.group(1)) if m else pd.NA,
+             "source": "sql/rebac_cte/010_traversal.sql"}]
+    write_table(out, "design", "Design constants (read from the SQL sources)", [], pd.DataFrame(rows))
+
+
+def _parse_logs(results: Path) -> pd.DataFrame:
+    """Phase start times from the harness logs (results/logs/run_<scale>.log). Lines are
+    '[YYYY-MM-DD HH:MM:SS] LAUNCHER ...' or '[HH:MM:SS] <scale>_<shape>: <phase> ...'; the date is
+    carried from the last launcher line and advanced when the clock wraps past midnight."""
+    events = []
+    for log in sorted((results / "logs").glob("run_*.log")):
+        day = None
+        last = None
+        for line in log.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})\] LAUNCHER", line)
+            if m:
+                day = pd.Timestamp(m.group(1))
+                last = pd.Timestamp(f"{m.group(1)} {m.group(2)}")
+                continue
+            m = re.match(r"\[(\d{2}:\d{2}:\d{2})\] (S|M|L|XL)_(\w+?): (\w+)", line)
+            if not m or day is None:
+                continue
+            ts = pd.Timestamp(f"{day.date()} {m.group(1)}")
+            if last is not None and ts < last:
+                day += pd.Timedelta(days=1)
+                ts += pd.Timedelta(days=1)
+            last = ts
+            events.append({"scale": m.group(2), "shape": m.group(3), "event": m.group(4), "time": ts})
+    return pd.DataFrame(events)
+
+
+def _battery_intervals(results: Path) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """On-battery intervals from results/power_events.csv (Windows Kernel-Power event 105, local time).
+    Before the first event the state is the opposite of the first event's; after the last event the
+    last state holds."""
+    path = results / "power_events.csv"
+    if not path.exists():
+        return []
+    ev = pd.read_csv(path)
+    ev["t"] = pd.to_datetime(ev.local_time)
+    ev["ac"] = ev.ac_online.astype(str).str.lower() == "true"
+    out = []
+    start = pd.Timestamp.min if bool(ev.ac.iloc[0]) else None
+    for r in ev.itertuples():
+        if not r.ac and start is None:
+            start = r.t
+        elif r.ac and start is not None:
+            out.append((start, r.t))
+            start = None
+    if start is not None:
+        out.append((start, pd.Timestamp.max))
+    return out
+
+
+def _overlap_s(a: pd.Timestamp, b: pd.Timestamp, intervals: list[tuple[pd.Timestamp, pd.Timestamp]]) -> float:
+    return sum(max(0.0, (min(b, e) - max(a, s)).total_seconds()) for s, e in intervals)
+
+
+def power_by_phase(results: Path) -> pd.DataFrame:
+    """Per configuration and phase: start, end, minutes and minutes on battery."""
+    ev = _parse_logs(results)
+    if ev.empty:
+        return pd.DataFrame()
+    battery = _battery_intervals(results)
+    rows = []
+    for (scale, shape), g in ev.groupby(["scale", "shape"], sort=False):
+        g = g.sort_values("time").reset_index(drop=True)
+        end_t = g[g.event.isin(["completed", "infeasible"])].time.max()
+        marks = {"load": g[g.event == "load"].time.min()}
+        for ph in PHASES[1:]:
+            t = g[g.event == ph].time
+            if len(t):
+                marks[ph] = t.min()
+        starts = sorted((t, ph) for ph, t in marks.items() if pd.notna(t))
+        for i, (t0, ph) in enumerate(starts):
+            t1 = starts[i + 1][0] if i + 1 < len(starts) else end_t
+            if pd.isna(t1):
+                continue
+            secs = (t1 - t0).total_seconds()
+            bat = _overlap_s(t0, t1, battery)
+            rows.append({"scale": scale, "shape": shape, "phase": ph, "start": t0.strftime("%Y-%m-%d %H:%M:%S"),
+                         "end": t1.strftime("%Y-%m-%d %H:%M:%S"), "minutes": secs / 60, "battery_minutes": bat / 60,
+                         "on_battery": "none" if bat == 0 else ("all" if bat >= secs else "part")})
+    return pd.DataFrame(rows)
+
+
+def tables_power(results: Path, out: Path) -> pd.DataFrame:
+    t = power_by_phase(results)
+    if t.empty:
+        return t
+    write_table(out, "power_by_phase", "Run timeline and power source per configuration phase", [
+        "start/end: local time, from the harness logs (results/logs/run_<scale>.log). load includes the derived-state "
+        "builds; reads includes lookups and expands.",
+        "battery_minutes: overlap with the on-battery intervals in results/power_events.csv (Windows Kernel-Power "
+        "event 105). on_battery: none / part / all of the phase.",
+    ], t)
+    cfg = (t.groupby(["scale", "shape"], sort=False)
+            .agg(start=("start", "min"), end=("end", "max"), minutes=("minutes", "sum"),
+                 battery_minutes=("battery_minutes", "sum"),
+                 phases_on_battery=("phase", lambda s: ", ".join(p for p, b in zip(s, t.loc[s.index, "on_battery"])
+                                                                 if b != "none")))
+            .reset_index())
+    write_table(out, "power_by_config", "Run timeline and power source per configuration", [
+        "minutes: from the load phase's start to the configuration's end. phases_on_battery: phases with any "
+        "minutes on battery (power_by_phase.md).",
+    ], cfg)
+    return t
+
+
+def battery_phases(results: Path) -> set[tuple[str, str, str]]:
+    """(scale, shape, phase) triples with any time on battery."""
+    t = power_by_phase(results)
+    return set() if t.empty else {(r.scale, r.shape, r.phase) for r in t.itertuples() if r.on_battery != "none"}
+
+
+def tables_over_limit(writes: pd.DataFrame, mixed: pd.DataFrame, timeout_s: float | None, out: Path) -> pd.DataFrame:
+    """Writes that completed (status ok) but whose client-side time exceeded the statement timeout:
+    labelled over_limit. statement_timeout bounds statement execution in the server; work done at
+    commit is not covered by it."""
+    if timeout_s is None:
+        return pd.DataFrame()
+    limit_ms = timeout_s * 1000
+    frames = []
+    if not writes.empty:
+        w = writes[(writes.status == "ok") & (writes.ms > limit_ms)].copy()
+        w["source_phase"] = "writes"
+        frames.append(w[["scale", "shape", "strategy", "op_type", "source_phase", "phase", "rep", "seq", "ms"]])
+    if not mixed.empty:
+        m = mixed[mixed.kind.isin(["write", "write_tail"]) & (mixed.status == "ok") & (mixed.ms > limit_ms)].copy()
+        m["source_phase"] = "mixed"
+        m["rep"] = m.ratio.map(lambda r: f"ratio {r}:1")
+        frames.append(m[["scale", "shape", "strategy", "op_type", "source_phase", "phase", "rep", "seq", "ms"]])
+    t = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    # undo retries (benchmark._undo): the first retry on a connection, per connection
+    retries = []
+    for source, df, conn_key in (("writes", writes, "rep"), ("mixed", mixed, "ratio")):
+        if df.empty:
+            continue
+        r = df[df.phase.astype(str).str.startswith("undo_retry")]
+        for row in r.itertuples():
+            retries.append({"scale": row.scale, "shape": row.shape, "strategy": row.strategy, "source_phase": source,
+                            "connection": f"rep {getattr(row, conn_key)}" if source == "writes" else f"ratio {row.ratio}:1",
+                            "op_type": row.op_type, "seq": row.seq, "label": row.phase, "seconds": row.ms / 1000})
+    rt = pd.DataFrame(retries)
+    write_table(out, "undo_retries", "Undo retries: an undo that failed and was retried once without a timeout", [
+        "benchmark._undo sets statement_timeout = 0 for the retry and then runs RESET statement_timeout, which "
+        "restores the server default (no timeout), not the harness's per-session 30 s setting. Every later "
+        "operation on that connection (the rest of that repetition's writes, or the rest of that mixed sequence) "
+        "therefore ran with no statement timeout. Fixed in the harness after the Phase 7 run.",
+        "connection: the repetition (writes phase) or ratio (mixed phase) whose connection the retry ran on. "
+        "seconds: the retry only; the failed first attempt is not recorded.",
+    ], rt if not rt.empty else pd.DataFrame({"note": ["none"]}))
+    if t.empty:
+        write_table(out, "over_limit", "Writes over the statement timeout", [], pd.DataFrame({"note": ["none"]}))
+        return t
+    first_retry: dict[tuple[str, str, str, str, str], float] = {}
+    for row in retries:
+        k = (str(row["scale"]), str(row["shape"]), str(row["strategy"]), row["source_phase"], row["connection"])
+        first_retry[k] = min(first_retry.get(k, float("inf")), float(row["seq"]))
+    t["after_undo_retry"] = [
+        float(r.seq) >= first_retry.get((str(r.scale), str(r.shape), str(r.strategy), r.source_phase,
+                                         f"rep {r.rep}" if r.source_phase == "writes" else str(r.rep)), float("inf"))
+        for r in t.itertuples()]
+    t["status"] = "over_limit"
+    t["seconds"] = t.pop("ms") / 1000
+    write_table(out, "over_limit", f"Writes labelled over_limit: completed, but client-side time over {timeout_s:g} s", [
+        "The raw status of these writes is ok. statement_timeout bounds a statement's execution in the server "
+        "(work done at commit is not covered by it). after_undo_retry: the write ran on a connection after an "
+        "undo retry had removed its statement timeout (undo_retries.md), so no limit was in force.",
+        "phase: do / undo half of a write pair. rep: repetition (writes phase) or ratio (mixed phase).",
+    ], t)
+    counts = (t.groupby(["scale", "shape", "strategy", "op_type", "source_phase"], observed=True)
+               .agg(over_limit=("seconds", "size"), after_undo_retry=("after_undo_retry", "sum"),
+                    max_seconds=("seconds", "max")).reset_index())
+    done_w = writes[writes.status == "ok"].groupby(["scale", "shape", "strategy", "op_type"], observed=True).size()
+    done_m = (mixed[mixed.kind.isin(["write", "write_tail"]) & (mixed.status == "ok")]
+              .groupby(["scale", "shape", "strategy", "op_type"], observed=True).size())
+    counts["completed"] = [int((done_w if r.source_phase == "writes" else done_m).get((r.scale, r.shape, r.strategy, r.op_type), 0))
+                           for r in counts.itertuples()]
+    counts["after_undo_retry"] = pd.array(counts.after_undo_retry.astype(int), dtype="Int64")
+    counts = counts[["scale", "shape", "strategy", "op_type", "source_phase", "completed", "over_limit",
+                     "after_undo_retry", "max_seconds"]]
+    write_table(out, "over_limit_summary", f"over_limit writes per configuration, strategy and operation (limit {timeout_s:g} s)", [
+        "completed: writes of this kind that completed (status ok) in that phase; over_limit: those whose "
+        "client-side time exceeded the statement timeout; after_undo_retry: of those, the ones that ran after an "
+        "undo retry had removed the connection's timeout; max_seconds: the longest.",
+    ], counts)
+    totals = counts.groupby("strategy", observed=True)[["completed", "over_limit", "after_undo_retry"]].sum().reset_index()
+    totals = pd.concat([totals, pd.DataFrame([{"strategy": "all", **{c: totals[c].sum() for c in
+                                                                    ("completed", "over_limit", "after_undo_retry")}}])],
+                       ignore_index=True)
+    for col in ("completed", "over_limit", "after_undo_retry"):
+        totals[col] = pd.array(totals[col].astype(int), dtype="Int64")
+    write_table(out, "over_limit_totals", "over_limit writes per strategy, all configurations", [
+        "completed: only the configuration/operation kinds that had at least one over_limit write.",
+    ], totals)
+    return t
+
+
+def tables_crossover_bracket(gap: pd.DataFrame | None, tot: pd.DataFrame, out: Path) -> None:
+    """Where the fastest strategy changes to A as writes become more frequent, per configuration.
+    measured: from the measured totals of complete sequences. conservative: counting a ratio as an A win
+    only where A's margin exceeds A's own phase gap (phase_gap.md)."""
+    a_gap = ({(str(r.scale), str(r.shape)): float(r.reads_over_mixed)
+              for r in gap[gap.strategy == "rebac_cte"].itertuples()} if gap is not None and not gap.empty else {})
+    rows = []
+    for (scale, shape), g in tot.groupby(["scale", "shape"], observed=True):
+        ratios = sorted({int(str(r).split(":")[0]) for r in g.ratio}, reverse=True)
+        status: dict[int, str] = {}
+        for r in ratios:
+            done = g[(g.ratio == f"{r}:1") & g.complete].sort_values("total_s")
+            if len(done) < 2 or "rebac_cte" not in set(done.strategy.astype(str)):
+                status[r] = "n/a"
+                continue
+            if str(done.strategy.iloc[0]) != "rebac_cte":
+                status[r] = "other"
+                continue
+            margin = float(done.total_s.iloc[1]) / float(done.total_s.iloc[0])
+            status[r] = "A robust" if margin > a_gap.get((str(scale), str(shape)), float("inf")) else "A within gap"
+
+        def bracket(wins: set[str]) -> str:
+            known = [r for r in ratios if status[r] != "n/a"]
+            if not known:
+                return "n/a (fewer than two complete strategies)"
+            a = [r for r in known if status[r] in wins]
+            if not a:
+                return "A fastest at no ratio"
+            top = max(a)
+            higher = [r for r in known if r > top]
+            if not higher:
+                return f"A fastest from {top}:1 (highest ratio measured)"
+            return f"between {min(higher)}:1 and {top}:1"
+        rows.append({"scale": scale, "shape": shape,
+                     **{f"{r}:1": status[r] for r in ratios},
+                     "measured": bracket({"A robust", "A within gap"}),
+                     "conservative": bracket({"A robust"}),
+                     "A_reads_over_mixed": a_gap.get((str(scale), str(shape)), float("nan"))})
+    t = pd.DataFrame(rows)
+    summary = []
+    for col in ("measured", "conservative"):
+        for value, g in t.groupby(col, sort=False):
+            summary.append({"bracket_kind": col, "bracket": value, "configurations": len(g),
+                            "which": ", ".join(f"{r.scale}_{r.shape}" for r in g.itertuples())})
+    write_table(out, "crossover_bracket_summary", "Crossover brackets: how many configurations fall in each", [
+        "From crossover_bracket.md.",
+    ], pd.DataFrame(summary))
+    write_table(out, "crossover_bracket", "Where A becomes the fastest strategy as the read:write ratio falls", [
+        "Per ratio: other = B or C fastest; A robust = A fastest by a margin larger than A's phase gap; "
+        "A within gap = A fastest by a smaller margin; n/a = fewer than two strategies (one of them A) complete.",
+        "measured: the ratios between which the fastest strategy changes to A, from the measured totals. "
+        "conservative: the same, counting only 'A robust' ratios as A wins. Complete sequences only (mixed.md).",
+    ], t)
+
 # --- figures -------------------------------------------------------------------------
 
 def _grid(n: int) -> tuple[plt.Figure, np.ndarray]:
@@ -783,6 +1072,9 @@ def analyze(results: Path) -> list[Path]:
     storage, expressiveness = load_all(results, "storage"), load_all(results, "expressiveness")
     load = load_all(results, "load")
     table_environment(results, tables)
+    table_profile(results, tables)
+    table_design(tables)
+    tables_power(results, tables)
     infeasible = load_all(results, "infeasible")
     tables_infeasible(infeasible, tables)
     tables_verification(reads, mixed, load_all(results, "verify"), infeasible, tables)
@@ -803,6 +1095,8 @@ def analyze(results: Path) -> list[Path]:
         figure_mixed(tot, figs)
         gap = tables_phase_gap(reads, mixed, tables) if not reads.empty else None
         summary_mixed(tot, tables, gap)
+        tables_crossover_bracket(gap, tot, tables)
+    tables_over_limit(writes, mixed, statement_timeout_s(results), tables)
     if not cons.empty:
         tables_consistency(cons, tables)
         summary_consistency(cons, tables)

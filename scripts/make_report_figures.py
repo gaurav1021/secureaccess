@@ -33,7 +33,7 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "report" / "figures"
-RAW = ROOT / "results" / "raw"
+RAW = ROOT / "results" / "raw"       # replaced by --results
 SCALE = "M"
 
 # One color per strategy, used consistently in every figure.
@@ -301,6 +301,11 @@ def fig3_check_latency(path: Path) -> list[str]:
 
 
 def main() -> None:
+    """Usage: python scripts/make_report_figures.py [--results <results-directory>]"""
+    global RAW
+    import sys
+    if "--results" in sys.argv:
+        RAW = Path(sys.argv[sys.argv.index("--results") + 1]).resolve() / "raw"
     OUT.mkdir(parents=True, exist_ok=True)
     fig1_architecture(OUT / "fig1_architecture.png")
     fig2_seed_check(OUT / "fig2_seed_check.png")

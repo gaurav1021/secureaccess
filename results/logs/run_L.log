@@ -1,0 +1,41 @@
+[2026-11-27 18:21:26] LAUNCHER starting L
+[18:21:34] L_shallow_wide: generate
+[18:21:34] L_shallow_wide: load (96433 tuples)
+[18:25:53] L_shallow_wide: workloads (available: ['rebac_cte', 'rebac_closure', 'rbac'])
+[18:25:53] L_shallow_wide: reads
+[18:26:45] L_shallow_wide: writes
+[18:40:16] L_shallow_wide: mixed
+[18:44:13] L_shallow_wide: consistency
+[18:44:20] L_shallow_wide: plans
+[18:44:20] L_shallow_wide: verify
+[18:46:44] L_shallow_wide: completed
+[18:46:44] L_deep_narrow: generate
+[18:46:45] L_deep_narrow: load (96000 tuples)
+[19:18:34] L_deep_narrow: workloads (available: ['rebac_cte', 'rebac_closure', 'rbac'])
+[19:18:35] L_deep_narrow: reads
+[19:20:41] L_deep_narrow: writes
+[19:33:05] L_deep_narrow: mixed
+[19:35:59] L_deep_narrow: consistency
+[19:36:06] L_deep_narrow: plans
+[19:36:06] L_deep_narrow: verify
+[19:36:35] L_deep_narrow: completed
+[19:36:36] L_cyclic: generate
+[19:36:36] L_cyclic: load (96944 tuples)
+[20:11:13] L_cyclic: workloads (available: ['rebac_cte', 'rbac'])
+[20:11:43] L_cyclic: reads
+[00:16:34] L_cyclic: writes
+[05:11:48] L_cyclic: mixed
+[05:36:36] L_cyclic: INFEASIBLE in mixed: time cap 36000 s exceeded
+[05:36:36] L_cyclic: infeasible
+[05:36:36] L_diamond_heavy: generate
+[05:36:36] L_diamond_heavy: load (97147 tuples)
+[06:11:25] L_diamond_heavy: workloads (available: ['rebac_cte', 'rebac_closure', 'rbac'])
+[06:11:27] L_diamond_heavy: reads
+[06:14:04] L_diamond_heavy: writes
+[08:44:37] L_diamond_heavy: mixed
+[08:52:19] L_diamond_heavy: consistency
+[08:52:26] L_diamond_heavy: plans
+[08:52:26] L_diamond_heavy: verify
+[08:52:53] L_diamond_heavy: completed
+[2026-11-28 08:52:55] LAUNCHER L exit code 0
+[2026-11-28 08:52:55] LAUNCHER all requested scales finished

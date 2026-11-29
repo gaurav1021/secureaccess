@@ -7,6 +7,7 @@
 | ram_gb | 31.6 |
 | os | Microsoft Windows 11 Education 10.0.26300 |
 | postgresql | PostgreSQL 18.6 on x86_64-windows |
+| python | 3.14.7 |
 | driver | psycopg 3.3.7 (python), libpq 180006 |
 | git | 0a4afb4b87a75278021d1f15fef78a904a31f1a9 (dirty) |
 | profile | full |

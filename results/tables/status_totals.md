@@ -1,6 +1,6 @@
 # Operations by phase and status, all configurations
 
-Every recorded operation, including warm-up-free timed operations of every repetition. Empty = 0.
+Every recorded timed operation of every repetition (warm-up operations are not recorded). Empty = 0.
 
 | phase | operations | ok | depth_limit | skipped_after_timeouts | timeout |
 |---|---|---|---|---|---|

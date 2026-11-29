@@ -156,3 +156,27 @@ def test_config_problems_stop_on_mismatch_error_or_failed_verify(tmp_path: Path)
     (tmp_path / "verify.csv").write_text("scale,shape,check,status,detail\nS,x,rbac_diff_empty,FAILED,3 differences\n")
     problems = benchmark.config_problems(tmp_path)
     assert len(problems) == 3 and "disagree" in problems[0] and "error" in problems[1] and "FAILED" in problems[2]
+
+
+class _SlowOnce:
+    """Fake adapter: its undo method sleeps longer than the session timeout the first time only."""
+
+    def __init__(self, conn: psycopg.Connection) -> None:
+        self.conn, self.calls = conn, 0
+
+    def slow_undo(self) -> None:
+        self.calls += 1
+        self.conn.execute("SELECT pg_sleep(%s)", (0.5 if self.calls == 1 else 0.0,))
+
+
+def test_undo_retry_restores_the_session_statement_timeout() -> None:
+    """Regression (Phase 8 finding): the retry used RESET, which restores the server default (no
+    timeout) instead of the session's own statement_timeout."""
+    from secureaccess.workload import Mutation, WriteOp
+    with connect("dev", autocommit=True) as conn:
+        conn.execute("SET statement_timeout = '200ms'")
+        adapter = _SlowOnce(conn)
+        w = WriteOp("test", Mutation("slow_undo", ()), Mutation("slow_undo", ()))
+        out, label = benchmark._undo(adapter, conn, w)
+        assert out.status == "ok" and label == "undo_retry_after_timeout" and adapter.calls == 2
+        assert conn.execute("SHOW statement_timeout").fetchone() == ("200ms",)

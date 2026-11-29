@@ -556,11 +556,14 @@ def _undo(adapter: object, conn: psycopg.Connection, w: WriteOp) -> tuple[Outcom
         return out, "undo"
     if GUARD is not None and GUARD.reason is not None:
         raise CapExceeded(GUARD.reason)          # the configuration ends; the next one reloads the database
+    previous = conn.execute("SHOW statement_timeout").fetchone()
     conn.execute("SET statement_timeout = 0")
     try:
         retry = _apply(adapter, w.undo)
     finally:
-        conn.execute("RESET statement_timeout")
+        # Restore the session's own setting. (Before 2026-11-28 this ran RESET statement_timeout, which
+        # restores the server default - no timeout - so later operations on the connection ran unbounded.)
+        conn.execute("SELECT set_config('statement_timeout', %s, false)", (previous[0] if previous else "0",))
     if retry.status != "ok":
         raise RuntimeError(f"undo of {w} failed twice ({out.error}; {retry.error}); benchmark state is inconsistent")
     return retry, f"undo_retry_after_{out.status}"

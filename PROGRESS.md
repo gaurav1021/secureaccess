@@ -1,5 +1,50 @@
 # SecureAccess — Progress Log
 
+## 2026-11-28 — Phase 8: analysis, report, number check, reproduction
+
+The user decided not to re-run the battery-affected configurations and to write the report from the Phase 7 results.
+
+### Built
+- **Report pipeline**, no hand-typed numbers:
+  - `secureaccess.analysis` writes every table from `results/raw`, `env.json`, `results/logs` and `results/power_events.csv`.
+  - `scripts/make_report_figures.py --results` draws the report figures; figure 3 now uses the Phase 7 M results.
+  - `scripts/build_report.py --results` fills `report/report_template.md` with cells copied from the tables, and computes the data-dependent sentences: verdicts, rankings, crossover brackets, skipped verifications.
+  - `scripts/check_report_numbers.py`:
+    - regenerates every table from raw into a temporary directory and requires byte equality
+    - checks every number in the report against the source it cites (row-level for tables)
+    - tampering with a table cell or a prose number makes it fail
+- **New generated tables:**
+  - `profile`, `design`
+  - `power_by_phase`, `power_by_config`: harness logs overlaid with the Windows power events
+  - `verification_totals`, `status_totals`
+  - `summary_*`: checks, lookups, writes, storage, mixed, consistency
+  - `phase_gap`
+  - `crossover_bracket`, `crossover_bracket_summary`
+  - `over_limit`, `over_limit_summary`, `over_limit_totals`
+  - `undo_retries`
+  - The harness console logs are now committed in `results/logs/`.
+- **README:** setup, and regenerating every table, figure and the report from the committed results without a database.
+
+### Findings recorded in the report
+- **Battery:** M_cyclic, L_cyclic, XL_cyclic and XL_diamond_heavy ran partly or wholly on battery; every number from an affected phase carries a dagger.
+- **Strategy A's phase gap:** on the same checks, A's median is 1.1–4.3× lower in the mixed phase than in the reads phase (B and C 0.4–2.2×). The cause was not determined. It is present in configurations that ran on mains power throughout.
+- **Crossover:** stated as a range. A's win counts as robust only where its margin exceeds its own phase gap.
+  - With that rule, the crossover lies between 10:1 and 1:1 in 12 configurations.
+  - A has no robust win at S_cyclic, M_cyclic or L_cyclic.
+  - XL_cyclic is not comparable (only A was built).
+- **Harness bug, found in Phase 8:**
+  - **What it did:** `benchmark._undo` retried a timed-out undo with `statement_timeout = 0` and then ran `RESET statement_timeout`. That restores the server default (no timeout), not the session's 30 s.
+  - **Effect:** every later operation on that connection ran unbounded. All 494 writes labelled over_limit (completed, over 30 s end to end; 452 RBAC at L_cyclic, 42 closure) ran after one of the 18 undo retries. So timeout counts are understated, and those values are inside the write percentiles.
+  - **Not affected:** reads, and Strategy A.
+  - **Fix:** the session's own setting is now restored, with a regression test (`test_undo_retry_restores_the_session_statement_timeout`; it fails on the old code). The committed results predate the fix.
+  - **Commit-time work:** a separate probe confirmed that `statement_timeout` also does not cover work done at commit. That is stated, but it is not the cause of these over_limit writes.
+- **RBAC member removal** (code read, not changed): the candidates are scoped. Only (affected group, candidate user) pairs are examined and deleted, and no `role_permissions` rows are touched. The re-check is not scoped: for every affected group (the group and all groups enclosing it) it walks the whole userset graph that group reaches, before probing the candidate users' tuples. This is why C's `remove_member` is slow on cyclic graphs although it writes few rows.
+- **Skipped closure verifications:** L_deep_narrow, L_diamond_heavy and XL_shallow_wide (builds of 1,833 s, 2,008 s and 2,167 s, above the 1,800 s limit). Every benchmarked check there matched the oracle.
+
+### Test results
+- `pytest`: **420 passed**.
+- `check_report_numbers.py`: 33 tables regenerated identically; 1,196 numbers in 34 units checked; 0 problems.
+
 ## 2026-11-28 — Phase 7: full benchmark run (S, M, L, XL)
 
 All 16 configurations (4 scales × 4 shapes) ran with the approved `full` profile (CLAUDE.md 11.3), in order S, M, L, XL, one harness invocation per scale. None needed `--resume`, and every scale exited with code 0. The results were committed after each scale: S `fee5251`, M `dd8ee8d`, L `17144b5`, XL `32a891c`.

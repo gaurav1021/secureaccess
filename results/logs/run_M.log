@@ -1,0 +1,43 @@
+[2026-11-27 14:43:08] LAUNCHER starting M
+[14:43:16] M_shallow_wide: generate
+[14:43:16] M_shallow_wide: load (9653 tuples)
+[14:43:54] M_shallow_wide: workloads (available: ['rebac_cte', 'rebac_closure', 'rbac'])
+[14:43:54] M_shallow_wide: reads
+[14:45:29] M_shallow_wide: writes
+[15:09:20] M_shallow_wide: mixed
+[15:14:14] M_shallow_wide: consistency
+[15:14:21] M_shallow_wide: plans
+[15:14:22] M_shallow_wide: verify
+[15:14:44] M_shallow_wide: completed
+[15:14:44] M_deep_narrow: generate
+[15:14:44] M_deep_narrow: load (9601 tuples)
+[15:16:28] M_deep_narrow: workloads (available: ['rebac_cte', 'rebac_closure', 'rbac'])
+[15:16:29] M_deep_narrow: reads
+[15:19:43] M_deep_narrow: writes
+[15:28:24] M_deep_narrow: mixed
+[15:31:00] M_deep_narrow: consistency
+[15:31:07] M_deep_narrow: plans
+[15:31:08] M_deep_narrow: verify
+[15:32:13] M_deep_narrow: completed
+[15:32:14] M_cyclic: generate
+[15:32:14] M_cyclic: load (9684 tuples)
+[15:41:02] M_cyclic: workloads (available: ['rebac_cte', 'rebac_closure', 'rbac'])
+[15:41:04] M_cyclic: reads
+[16:46:47] M_cyclic: writes
+[17:31:41] M_cyclic: mixed
+[17:55:35] M_cyclic: consistency
+[17:55:42] M_cyclic: plans
+[17:55:43] M_cyclic: verify
+[17:58:05] M_cyclic: completed
+[17:58:05] M_diamond_heavy: generate
+[17:58:05] M_diamond_heavy: load (9697 tuples)
+[17:59:05] M_diamond_heavy: workloads (available: ['rebac_cte', 'rebac_closure', 'rbac'])
+[17:59:06] M_diamond_heavy: reads
+[18:01:07] M_diamond_heavy: writes
+[18:15:40] M_diamond_heavy: mixed
+[18:20:11] M_diamond_heavy: consistency
+[18:20:18] M_diamond_heavy: plans
+[18:20:18] M_diamond_heavy: verify
+[18:20:57] M_diamond_heavy: completed
+[2026-11-27 18:20:59] LAUNCHER M exit code 0
+[2026-11-27 18:20:59] LAUNCHER all requested scales finished
