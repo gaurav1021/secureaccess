@@ -1,5 +1,45 @@
 # SecureAccess — Progress Log
 
+## 2026-11-29 — Re-run, Strategy A plan-cache investigation, report-v2
+
+Branch `rerun`, started from tag `report-v1` (the user's choice; `report-v1.1` did not exist). Nothing under `results/` was modified; new output is in `results/rerun/` and `results/combined/`. `report-v1` remains the fallback.
+
+### Built
+- **`--results-dir`** (default `results/`) in `scripts/run_benchmarks.py` (alias `--out`), `secureaccess.analysis`, `make_report_figures.py`, `build_report.py` and `check_report_numbers.py`. A test checks that raw data, plans, logs, `env.json`, `power_log.csv` and `power_events.csv` all go to the chosen directory and that `results/` is unchanged.
+- **Power watchdog** (`secureaccess/runcontrol.py`): reads the power source every 30 s with `GetSystemPowerStatus` (no process started). On battery it cancels the running configuration, leaves it unfinished and exits with code 75; `--resume` re-runs it from the start. Every change goes to `power_log.csv`; the harness also writes its console log to `logs/run_<scales>.log` and the Windows power events of the run to `power_events.csv`.
+- **`scripts/combine_results.py`**: builds `results/combined/` from the 3 re-run configurations and the other 13 copied unchanged from `results/`, with a `manifest.json` (source, run, status, harness commit per configuration; `reclassify_over_limit_writes: true`).
+- **Analysis**: the 30 s over-limit reclassification (completed writes over the limit count as timeouts, raw durations kept in the `over_limit` tables) applied to all 16 configurations when the manifest asks for it; `provenance.md`; three investigation tables.
+- **`scripts/investigate_phase_gap.py`** (modes `passes`, `state`, `plancache`), writing to `results/rerun/investigation/`.
+- **Report v2**: a new section on Strategy A's plan-cache sensitivity; the crossover stated per plan mode (measured with plan reuse, estimated with re-planning); provenance and power section; Future work; one battery note under aggregate tables instead of daggers on every cell; full references in `report/references_to_verify.md` (written from memory, to be verified; the report's list is unchanged).
+- `check_report_numbers.py` now copies every input of the analysis (including `manifest.json` and `investigation/`) into its temporary regeneration, skipping nested results directories.
+
+### Checks before the re-run
+- Power test: 1 h on mains with the battery full, 313 readings, no switch to battery (2026-11-28 22:37–23:37).
+- PostgreSQL settings: all 12 recorded settings match the Phase 7 `env.json` (18.6). Code since the Phase 7 run: no change in `sql/`, adapters, generator, workload, oracle or `db.py`; `benchmark.py` changes are the RESET fix and the two steps above.
+
+### Strategy A investigation (M_shallow_wide, mains power, `secureaccess_bench`)
+- Not warm-up (second reads pass 1.071× the first), not eviction (A alone 1.168 ms vs rotated 1.188 ms), not JIT (1.327 ms with JIT off).
+- Database state: after the write phase A's median drops to 0.332 ms; after a new VACUUM ANALYZE it is 1.329 ms again. VACUUM alone restores the slow state; ANALYZE alone does not.
+- Mechanism: PL/pgSQL plan cache, `plan_cache_mode = auto`. With every page all-visible (right after VACUUM) PostgreSQL re-plans A's queries on every call (custom plans); after writes it reuses the generic plan. Forced: generic 0.356 ms, custom 1.368 ms (all-visible); 0.313 / 1.353 ms after writes. B and C stayed at 0.091–0.135 ms.
+- The cause is in the measured system, not in the harness. The user chose option 3: no harness fix; both modes are reported, the re-planning crossover as an estimate.
+
+### Re-run (fixed harness, mains power throughout, 0 restarts, no power change logged)
+- M_cyclic (2026-11-28 23:57 – 11-29 01:08), XL_cyclic (01:10–05:15), XL_diamond_heavy (05:15–05:56). L_cyclic was not re-run (user's decision).
+- Same operation, timeout, depth-limit and build-cap outcomes as Phase 7 in each configuration; every check agreed with its oracle label; `config_problems` empty; the RBAC verification at M_cyclic and XL_diamond_heavy and the closure verification at M_cyclic passed.
+- Faster on mains power, for every strategy: e.g. M_cyclic check p50 A 4.30 → 3.21 ms, B 0.239 → 0.089 ms, C 0.251 → 0.093 ms; XL_cyclic A 4.30 → 2.79 ms; XL_diamond_heavy A 4.67 → 2.90 ms, C 0.140 → 0.097 ms. Capped closure builds got further in 30 min (XL_cyclic 25.3 M → 39.1 M rows; XL_diamond_heavy 30.9 M → 48.1 M).
+- Crossover: the estimated (re-planning) statement is unchanged — between 10:1 and 1:1 in 12 configurations, A fastest at no ratio at S, M, L cyclic, XL_cyclic not comparable. The measured (plan-reuse) bracket changed only for M_cyclic: A now wins at 1:1 (within its phase gap), so it moves from "A fastest at no ratio" to "between 10:1 and 1:1".
+
+### Known issues
+- L_cyclic still contains phases run on battery; its numbers carry †.
+- Two harness versions in one result set (recorded in the manifest and the report).
+- The plan-cache investigation covered one configuration.
+- References in `report/references_to_verify.md` are unverified.
+
+### Test results
+- `pytest`: **427 passed** (97.5 s), including the property-based tests at their configured example counts and the re-run harness tests.
+- `check_report_numbers.py --results-dir results/combined`: 37 tables regenerated from raw, 0 differ; 1,272 numbers in 45 units checked, 0 problems. `--results-dir results`: 33 tables, 0 differ (the Phase 7 tables still regenerate identically).
+- Every † in `report/report.md` belongs to L_cyclic.
+
 ## 2026-11-28 — Phase 8: analysis, report, number check, reproduction
 
 The user decided not to re-run the battery-affected configurations and to write the report from the Phase 7 results.

@@ -1,0 +1,6 @@
+scale,shape,step,seconds,rows,status,detail
+L,cyclic,power_before,,,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 2, ""battery_percent"": 100, ""free_commit_gb"": 52.75, ""free_ram_gb"": 9.54}"
+L,cyclic,copy_load,6.325,96944,ok,entities=54595 seed=1394479951
+L,cyclic,build_rebac_closure,1800.058,27814562,timeout,"{""elapsed_s"": 1800.1, ""cap_s"": 1800, ""cap_kind"": ""reduced cap (planning probe projected this build far above the standard cap)"", ""rows_built"": 27814562, ""rows_per_s"": 15452.0, ""rows_inserted_by_table"": {""rebac_closure.closure"": 27814562}, ""rolled_back"": true, ""error"": ""canceling statement due to statement timeout""}"
+L,cyclic,build_rbac,259.949,7795945,ok,
+L,cyclic,vacuum_analyze,6.279,,ok,

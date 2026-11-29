@@ -1,0 +1,6 @@
+scale,shape,step,seconds,rows,status,detail
+XL,cyclic,power_before,,,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 3, ""battery_percent"": 100, ""free_commit_gb"": 49.96, ""free_ram_gb"": 7.88}"
+XL,cyclic,copy_load,35.386,968993,ok,entities=545952 seed=482147318
+XL,cyclic,build_rebac_closure,1800.184,39056202,timeout,"{""elapsed_s"": 1800.2, ""cap_s"": 1800, ""cap_kind"": ""reduced cap (planning probe projected this build far above the standard cap)"", ""rows_built"": 39056202, ""rows_per_s"": 21695.7, ""rows_inserted_by_table"": {""rebac_closure.closure"": 39056202}, ""rolled_back"": true, ""error"": ""canceling statement due to statement timeout""}"
+XL,cyclic,build_rbac,1804.538,0,timeout,"{""elapsed_s"": 1804.5, ""cap_s"": 1800, ""cap_kind"": ""reduced cap (planning probe projected this build far above the standard cap)"", ""rows_built"": 0, ""rows_per_s"": 0.0, ""rows_inserted_by_table"": {""pg_temp.rbac_groups"": 15000, ""pg_temp.rbac_nodes"": 1523808}, ""rolled_back"": true, ""error"": ""canceling statement due to statement timeout""}"
+XL,cyclic,vacuum_analyze,1.024,,ok,

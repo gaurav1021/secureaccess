@@ -1,0 +1,62 @@
+-- rbac lookup: status=ok 
+
+duration: 0.012 ms  plan:
+Query Text: NOT EXISTS (SELECT 1
+                     FROM public.namespace_relations AS nr
+                    WHERE nr.object_type = p_object_type
+                      AND nr.relation = p_relation)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.011..0.011 rows=1.00 loops=1)
+  Buffers: shared hit=2
+  InitPlan 1
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.010..0.010 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'document'::text) AND (relation = 'viewer'::text))
+          Heap Fetches: 1
+          Index Searches: 1
+          Buffers: shared hit=2
+
+duration: 0.161 ms  plan:
+Query Text: SELECT rbac._require_relation(p_object_type, p_permission)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.160..0.160 rows=1.00 loops=1)
+  Buffers: shared hit=2
+
+duration: 2.466 ms  plan:
+Query Text: SELECT DISTINCT p.object_id
+      FROM rbac.user_roles AS ur
+      JOIN rbac.role_permissions AS rp ON rp.role_id = ur.role_id
+      JOIN rbac.permissions AS p ON p.permission_id = rp.permission_id
+     WHERE ur.user_id = p_user_id
+       AND p.object_type = p_object_type
+       AND p.action = p_permission
+HashAggregate  (cost=428.08..437.41 rows=933 width=8) (actual time=2.392..2.435 rows=768.00 loops=1)
+  Group Key: p.object_id
+  Batches: 1  Memory Usage: 89kB
+  Buffers: shared hit=1205
+  ->  Hash Join  (cost=150.38..425.75 rows=933 width=8) (actual time=0.701..2.288 rows=1115.00 loops=1)
+        Hash Cond: (rp.permission_id = p.permission_id)
+        Buffers: shared hit=1205
+        ->  Nested Loop  (cost=0.70..272.51 rows=1357 width=8) (actual time=0.036..1.478 rows=1295.00 loops=1)
+              Buffers: shared hit=1169
+              ->  Index Only Scan using user_roles_pk on user_roles ur  (cost=0.29..11.44 rows=9 width=8) (actual time=0.017..0.040 rows=9.00 loops=1)
+                    Index Cond: (user_id = '877'::bigint)
+                    Heap Fetches: 8
+                    Index Searches: 1
+                    Buffers: shared hit=11
+              ->  Index Only Scan using role_permissions_pk on role_permissions rp  (cost=0.41..28.40 rows=61 width=16) (actual time=0.008..0.152 rows=143.89 loops=9)
+                    Index Cond: (role_id = ur.role_id)
+                    Heap Fetches: 1376
+                    Index Searches: 9
+                    Buffers: shared hit=1158
+        ->  Hash  (cost=108.28..108.28 rows=3312 width=16) (actual time=0.651..0.651 rows=3469.00 loops=1)
+              Buckets: 4096  Batches: 1  Memory Usage: 195kB
+              Buffers: shared hit=36
+              ->  Seq Scan on permissions p  (cost=0.00..108.28 rows=3312 width=16) (actual time=0.013..0.441 rows=3469.00 loops=1)
+                    Filter: ((object_type = 'document'::text) AND (action = 'viewer'::text))
+                    Rows Removed by Filter: 1355
+                    Buffers: shared hit=36
+
+duration: 3.326 ms  plan:
+Query Text: SELECT rbac.lookup($1, $2, $3)
+Query Parameters: $1 = '877', $2 = 'viewer', $3 = 'document'
+ProjectSet  (cost=0.00..5.27 rows=1000 width=8) (actual time=3.237..3.263 rows=768.00 loops=1)
+  Buffers: shared hit=1249
+  ->  Result  (cost=0.00..0.01 rows=1 width=0) (actual time=0.000..0.000 rows=1.00 loops=1)

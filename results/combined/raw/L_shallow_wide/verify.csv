@@ -1,0 +1,4 @@
+scale,shape,check,status,detail
+L,shallow_wide,rebac_closure_diff_empty,ok,
+L,shallow_wide,rbac_diff_empty,ok,
+L,shallow_wide,power_after,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 5, ""battery_percent"": 100, ""free_commit_gb"": 52.81, ""free_ram_gb"": 15.74}"

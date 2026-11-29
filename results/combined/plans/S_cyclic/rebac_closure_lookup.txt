@@ -1,0 +1,39 @@
+-- rebac_closure lookup: status=ok 
+
+duration: 0.011 ms  plan:
+Query Text: NOT EXISTS (SELECT 1
+                     FROM public.namespace_relations AS nr
+                    WHERE nr.object_type = p_object_type
+                      AND nr.relation = p_relation)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.010..0.010 rows=1.00 loops=1)
+  Buffers: shared hit=2
+  InitPlan 1
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.009..0.010 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'folder'::text) AND (relation = 'viewer'::text))
+          Heap Fetches: 1
+          Index Searches: 1
+          Buffers: shared hit=2
+
+duration: 0.318 ms  plan:
+Query Text: SELECT rebac_closure._require_relation(p_object_type, p_permission)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.309..0.316 rows=1.00 loops=1)
+  Buffers: shared hit=2
+
+duration: 0.227 ms  plan:
+Query Text: SELECT c.object_id
+          FROM rebac_closure.closure AS c
+         WHERE c.user_id = p_user_id
+           AND c.permission = p_permission
+           AND c.object_type = p_object_type
+Index Only Scan using closure_pk on closure c  (cost=0.41..3.88 rows=56 width=8) (actual time=0.074..0.222 rows=48.00 loops=1)
+  Index Cond: ((user_id = '107'::bigint) AND (permission = 'viewer'::text) AND (object_type = 'folder'::text))
+  Heap Fetches: 45
+  Index Searches: 1
+  Buffers: shared hit=47
+
+duration: 1.123 ms  plan:
+Query Text: SELECT rebac_closure.lookup($1, $2, $3)
+Query Parameters: $1 = '107', $2 = 'viewer', $3 = 'folder'
+ProjectSet  (cost=0.00..5.27 rows=1000 width=8) (actual time=1.115..1.118 rows=48.00 loops=1)
+  Buffers: shared hit=52
+  ->  Result  (cost=0.00..0.01 rows=1 width=0) (actual time=0.000..0.000 rows=1.00 loops=1)

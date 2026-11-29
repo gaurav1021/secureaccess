@@ -1,0 +1,6 @@
+scale,shape,step,seconds,rows,status,detail
+XL,diamond_heavy,power_before,,,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": 7, ""battery_percent"": 100, ""free_commit_gb"": 51.16, ""free_ram_gb"": 17.21}"
+XL,diamond_heavy,copy_load,37.503,972543,ok,entities=431666 seed=4160053448
+XL,diamond_heavy,build_rebac_closure,1800.017,48081380,timeout,"{""elapsed_s"": 1800.0, ""cap_s"": 1800, ""cap_kind"": ""reduced cap (planning probe projected this build far above the standard cap)"", ""rows_built"": 48081380, ""rows_per_s"": 26711.6, ""rows_inserted_by_table"": {""rebac_closure.closure"": 48081380}, ""rolled_back"": true, ""error"": ""canceling statement due to statement timeout""}"
+XL,diamond_heavy,build_rbac,272.569,10898815,ok,
+XL,diamond_heavy,vacuum_analyze,6.407,,ok,

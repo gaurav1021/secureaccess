@@ -1,0 +1,9 @@
+scale,shape,metric,value
+S,cyclic,active_tuples,961
+S,cyclic,closure_rows,60106
+S,cyclic,rbac_group_roles,15
+S,cyclic,rbac_singleton_roles,110
+S,cyclic,rbac_roles_with_permissions,124
+S,cyclic,rbac_permissions,487
+S,cyclic,rbac_user_role_assignments,1187
+S,cyclic,rbac_role_permission_assignments,2935

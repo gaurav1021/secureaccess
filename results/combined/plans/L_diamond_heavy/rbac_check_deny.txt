@@ -1,0 +1,57 @@
+-- rbac check_deny: status=ok 
+
+duration: 0.014 ms  plan:
+Query Text: NOT EXISTS (SELECT 1
+                     FROM public.namespace_relations AS nr
+                    WHERE nr.object_type = p_object_type
+                      AND nr.relation = p_relation)
+Result  (cost=2.37..2.38 rows=1 width=1) (actual time=0.013..0.013 rows=1.00 loops=1)
+  Buffers: shared hit=2
+  InitPlan 1
+    ->  Index Only Scan using namespace_relations_pk on namespace_relations nr  (cost=0.15..2.37 rows=1 width=0) (actual time=0.012..0.012 rows=1.00 loops=1)
+          Index Cond: ((object_type = 'document'::text) AND (relation = 'viewer'::text))
+          Heap Fetches: 1
+          Index Searches: 1
+          Buffers: shared hit=2
+
+duration: 0.136 ms  plan:
+Query Text: SELECT rbac._require_relation(p_object_type, p_permission)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=0.136..0.136 rows=1.00 loops=1)
+  Buffers: shared hit=2
+
+duration: 0.088 ms  plan:
+Query Text: EXISTS (SELECT 1
+                     FROM rbac.permissions AS p
+                     JOIN rbac.role_permissions AS rp ON rp.permission_id = p.permission_id
+                     JOIN rbac.user_roles AS ur ON ur.role_id = rp.role_id
+                    WHERE p.object_type = p_object_type
+                      AND p.object_id = p_object_id
+                      AND p.action = p_permission
+                      AND ur.user_id = p_user_id)
+Result  (cost=42.81..42.82 rows=1 width=1) (actual time=0.086..0.087 rows=1.00 loops=1)
+  Buffers: shared hit=39
+  InitPlan 1
+    ->  Nested Loop  (cost=1.26..42.81 rows=1 width=0) (actual time=0.086..0.086 rows=0.00 loops=1)
+          Buffers: shared hit=39
+          ->  Index Scan using permissions_object_uq on permissions p  (cost=0.41..2.64 rows=1 width=8) (actual time=0.021..0.022 rows=1.00 loops=1)
+                Index Cond: ((object_type = 'document'::text) AND (object_id = '22633'::bigint) AND (action = 'viewer'::text))
+                Index Searches: 1
+                Buffers: shared hit=4
+          ->  Nested Loop  (cost=0.84..40.03 rows=14 width=8) (actual time=0.064..0.064 rows=0.00 loops=1)
+                Buffers: shared hit=35
+                ->  Index Only Scan using user_roles_pk on user_roles ur  (cost=0.42..2.87 rows=14 width=8) (actual time=0.014..0.038 rows=9.00 loops=1)
+                      Index Cond: (user_id = '7069'::bigint)
+                      Heap Fetches: 4
+                      Index Searches: 1
+                      Buffers: shared hit=8
+                ->  Index Only Scan using role_permissions_permission_ix on role_permissions rp  (cost=0.42..2.64 rows=1 width=16) (actual time=0.003..0.003 rows=0.00 loops=9)
+                      Index Cond: ((permission_id = p.permission_id) AND (role_id = ur.role_id))
+                      Heap Fetches: 0
+                      Index Searches: 9
+                      Buffers: shared hit=27
+
+duration: 0.620 ms  plan:
+Query Text: SELECT rbac.check($1, $2, $3, $4)
+Query Parameters: $1 = '7069', $2 = 'viewer', $3 = 'document', $4 = '22633'
+Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.619..0.619 rows=1.00 loops=1)
+  Buffers: shared hit=76

@@ -1,0 +1,92 @@
+# Lookup and expand latency
+
+mean_result_size: mean number of objects (lookup) or users (expand) returned.
+
+| op | scale | shape | strategy | n_ok | not_ok | p50_ms | p95_ms | p99_ms | rep_p50_min | rep_p50_max | rep_p95_min | rep_p95_max | statuses | mean_result_size |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| expand | S | shallow_wide | rebac_cte | 1,500 | 0 | 2.005 | 4.503 | 9.612 | 1.797 | 2.332 | 3.355 | 6.099 |  | 29.7 |
+| expand | S | shallow_wide | rebac_closure | 1,500 | 0 | 0.190 | 0.395 | 0.535 | 0.147 | 0.227 | 0.318 | 0.455 |  | 29.7 |
+| expand | S | shallow_wide | rbac | 1,500 | 0 | 0.222 | 0.554 | 0.949 | 0.168 | 0.303 | 0.341 | 0.652 |  | 29.7 |
+| expand | S | deep_narrow | rebac_cte | 1,500 | 0 | 3.678 | 6.530 | 7.723 | 3.610 | 3.824 | 6.437 | 6.626 |  | 139.7 |
+| expand | S | deep_narrow | rebac_closure | 1,500 | 0 | 0.468 | 0.805 | 1.246 | 0.454 | 0.475 | 0.774 | 0.823 |  | 139.7 |
+| expand | S | deep_narrow | rbac | 1,500 | 0 | 0.547 | 1.035 | 2.096 | 0.536 | 0.553 | 0.936 | 1.332 |  | 139.7 |
+| expand | S | cyclic | rebac_cte | 1,500 | 0 | 15.9 | 21.5 | 30.1 | 15.5 | 16.2 | 18.8 | 25.2 |  | 150.0 |
+| expand | S | cyclic | rebac_closure | 1,500 | 0 | 0.777 | 1.249 | 1.588 | 0.554 | 0.886 | 1.075 | 1.398 |  | 150.0 |
+| expand | S | cyclic | rbac | 1,500 | 0 | 0.795 | 1.382 | 2.087 | 0.560 | 0.903 | 1.250 | 1.396 |  | 150.0 |
+| expand | S | diamond_heavy | rebac_cte | 1,500 | 0 | 4.717 | 6.928 | 8.720 | 4.622 | 4.885 | 6.070 | 7.685 |  | 150.0 |
+| expand | S | diamond_heavy | rebac_closure | 1,500 | 0 | 0.763 | 1.204 | 1.565 | 0.673 | 0.862 | 1.129 | 1.260 |  | 150.0 |
+| expand | S | diamond_heavy | rbac | 1,500 | 0 | 0.865 | 1.396 | 1.932 | 0.790 | 0.910 | 1.133 | 1.584 |  | 150.0 |
+| expand | M | shallow_wide | rebac_cte | 1,500 | 0 | 3.176 | 10.4 | 12.7 | 3.095 | 3.260 | 10.2 | 10.6 |  | 202.9 |
+| expand | M | shallow_wide | rebac_closure | 1,500 | 0 | 0.508 | 4.431 | 5.339 | 0.469 | 0.538 | 4.333 | 4.610 |  | 202.9 |
+| expand | M | shallow_wide | rbac | 1,500 | 0 | 0.529 | 4.683 | 5.423 | 0.519 | 0.541 | 4.450 | 4.846 |  | 202.9 |
+| expand | M | deep_narrow | rebac_cte | 1,500 | 0 | 6.683 | 11.5 | 13.4 | 6.210 | 7.109 | 11.0 | 12.2 |  | 496.1 |
+| expand | M | deep_narrow | rebac_closure | 1,500 | 0 | 2.079 | 4.033 | 4.775 | 2.014 | 2.152 | 3.991 | 4.124 |  | 496.1 |
+| expand | M | deep_narrow | rbac | 1,500 | 0 | 2.348 | 4.366 | 5.309 | 2.271 | 2.387 | 4.192 | 4.561 |  | 496.1 |
+| expand | M | cyclic | rebac_cte | 1,500 | 0 | 59.9 | 88.9 | 98.4 | 58.2 | 60.9 | 87.3 | 90.0 |  | 1,117 |
+| expand | M | cyclic | rebac_closure | 1,500 | 0 | 2.288 | 2.507 | 2.809 | 2.278 | 2.299 | 2.500 | 2.520 |  | 1,117 |
+| expand | M | cyclic | rbac | 1,500 | 0 | 2.438 | 2.741 | 3.116 | 2.423 | 2.450 | 2.686 | 2.797 |  | 1,117 |
+| expand | M | diamond_heavy | rebac_cte | 1,500 | 0 | 5.535 | 10.2 | 12.7 | 5.218 | 5.900 | 9.033 | 10.7 |  | 381.5 |
+| expand | M | diamond_heavy | rebac_closure | 1,500 | 0 | 1.633 | 4.009 | 5.073 | 1.541 | 1.729 | 3.665 | 4.220 |  | 381.5 |
+| expand | M | diamond_heavy | rbac | 1,500 | 0 | 1.828 | 4.370 | 5.407 | 1.804 | 1.859 | 4.226 | 4.372 |  | 381.5 |
+| expand | L | shallow_wide | rebac_cte | 300 | 0 | 2.339 | 4.265 | 7.771 | 2.132 | 2.530 | 3.866 | 4.428 |  | 73.3 |
+| expand | L | shallow_wide | rebac_closure | 300 | 0 | 0.328 | 1.120 | 3.973 | 0.274 | 0.427 | 0.523 | 1.302 |  | 73.3 |
+| expand | L | shallow_wide | rbac | 300 | 0 | 0.405 | 1.116 | 4.632 | 0.290 | 0.538 | 0.869 | 1.656 |  | 73.3 |
+| expand | L | deep_narrow | rebac_cte | 300 | 0 | 8.325 | 17.9 | 23.9 | 7.661 | 8.588 | 16.4 | 17.9 |  | 812.9 |
+| expand | L | deep_narrow | rebac_closure | 300 | 0 | 3.112 | 7.408 | 10.8 | 2.988 | 3.141 | 7.022 | 8.081 |  | 812.9 |
+| expand | L | deep_narrow | rbac | 300 | 0 | 3.485 | 8.097 | 11.8 | 3.192 | 3.708 | 7.668 | 9.033 |  | 812.9 |
+| expand | L | cyclic | rebac_cte | 300 | 0 | 1,133 | 1,611 | 1,783 | 1,089 | 1,259 | 1,394 | 1,763 |  | 10,153 |
+| expand | L | cyclic | rbac | 300 | 0 | 72.3 | 92.4 | 115.8 | 69.5 | 73.9 | 83.2 | 104.2 |  | 10,153 |
+| expand | L | diamond_heavy | rebac_cte | 300 | 0 | 7.769 | 21.6 | 39.3 | 7.213 | 8.148 | 19.0 | 23.4 |  | 912.9 |
+| expand | L | diamond_heavy | rebac_closure | 300 | 0 | 2.876 | 10.2 | 19.5 | 2.757 | 3.003 | 9.875 | 11.4 |  | 912.9 |
+| expand | L | diamond_heavy | rbac | 300 | 0 | 2.791 | 10.8 | 20.5 | 2.458 | 3.096 | 10.4 | 10.8 |  | 912.9 |
+| expand | XL | shallow_wide | rebac_cte | 75 | 0 | 3.100 | 4.735 | 5.705 | 1.586 | 3.736 | 2.620 | 5.058 |  | 48.5 |
+| expand | XL | shallow_wide | rebac_closure | 75 | 0 | 0.604 | 1.266 | 1.533 | 0.371 | 0.981 | 0.680 | 1.407 |  | 48.5 |
+| expand | XL | shallow_wide | rbac | 75 | 0 | 0.592 | 1.511 | 2.289 | 0.479 | 0.764 | 1.048 | 1.568 |  | 48.5 |
+| expand | XL | deep_narrow | rebac_cte | 75 | 0 | 8.384 | 15.6 | 19.4 | 7.033 | 8.671 | 14.0 | 17.2 |  | 695.8 |
+| expand | XL | deep_narrow | rbac | 75 | 0 | 2.871 | 8.833 | 10.9 | 2.349 | 3.248 | 7.583 | 9.521 |  | 695.8 |
+| expand | XL | cyclic | rebac_cte | 15 | 60 | 5.119 | 6,270 | 6,429 | 3.655 | 7.547 | 4,932 | 5,176 | depth_limit=60 | 29,442 |
+| expand | XL | diamond_heavy | rebac_cte | 75 | 0 | 3.856 | 39.9 | 44.5 | 3.615 | 4.513 | 36.1 | 41.4 |  | 2,527 |
+| expand | XL | diamond_heavy | rbac | 75 | 0 | 1.962 | 20.2 | 20.8 | 1.884 | 2.002 | 19.0 | 19.4 |  | 2,527 |
+| lookup | S | shallow_wide | rebac_cte | 1,500 | 0 | 3.267 | 6.525 | 12.1 | 3.259 | 3.290 | 6.182 | 6.846 |  | 58.3 |
+| lookup | S | shallow_wide | rebac_closure | 1,500 | 0 | 0.277 | 0.603 | 0.881 | 0.250 | 0.296 | 0.534 | 0.629 |  | 58.3 |
+| lookup | S | shallow_wide | rbac | 1,500 | 0 | 0.327 | 0.683 | 1.199 | 0.275 | 0.363 | 0.466 | 0.894 |  | 58.3 |
+| lookup | S | deep_narrow | rebac_cte | 1,500 | 0 | 44.4 | 67.6 | 79.0 | 43.8 | 45.1 | 65.1 | 69.0 |  | 275.8 |
+| lookup | S | deep_narrow | rebac_closure | 1,500 | 0 | 0.867 | 1.913 | 2.916 | 0.813 | 0.897 | 1.259 | 2.033 |  | 275.8 |
+| lookup | S | deep_narrow | rbac | 1,500 | 0 | 1.105 | 1.969 | 3.436 | 1.070 | 1.145 | 1.757 | 2.127 |  | 275.8 |
+| lookup | S | cyclic | rebac_cte | 1,500 | 0 | 258.4 | 321.4 | 436.6 | 255.6 | 268.1 | 292.4 | 337.7 |  | 282.3 |
+| lookup | S | cyclic | rebac_closure | 1,500 | 0 | 1.290 | 1.904 | 2.659 | 0.939 | 1.431 | 1.426 | 2.296 |  | 282.3 |
+| lookup | S | cyclic | rbac | 1,500 | 0 | 1.563 | 2.215 | 2.613 | 1.162 | 1.730 | 1.888 | 2.424 |  | 282.3 |
+| lookup | S | diamond_heavy | rebac_cte | 1,500 | 0 | 26.4 | 37.6 | 45.1 | 24.5 | 30.4 | 31.7 | 39.7 |  | 195.4 |
+| lookup | S | diamond_heavy | rebac_closure | 1,500 | 0 | 1.107 | 1.494 | 1.663 | 1.061 | 1.132 | 1.449 | 1.531 |  | 195.4 |
+| lookup | S | diamond_heavy | rbac | 1,500 | 0 | 1.335 | 1.971 | 2.422 | 1.280 | 1.433 | 1.705 | 2.167 |  | 195.4 |
+| lookup | M | shallow_wide | rebac_cte | 1,500 | 0 | 18.5 | 31.5 | 37.6 | 18.0 | 18.7 | 30.9 | 31.8 |  | 363.4 |
+| lookup | M | shallow_wide | rebac_closure | 1,500 | 0 | 1.874 | 3.350 | 3.960 | 1.831 | 2.128 | 3.174 | 3.545 |  | 363.4 |
+| lookup | M | shallow_wide | rbac | 1,500 | 0 | 2.974 | 5.244 | 6.247 | 2.316 | 3.410 | 4.730 | 5.425 |  | 363.4 |
+| lookup | M | deep_narrow | rebac_cte | 1,500 | 0 | 49.5 | 94.9 | 123.3 | 47.6 | 50.6 | 91.0 | 96.8 |  | 965.0 |
+| lookup | M | deep_narrow | rebac_closure | 1,500 | 0 | 3.980 | 7.084 | 8.449 | 3.858 | 4.107 | 7.029 | 7.116 |  | 965.0 |
+| lookup | M | deep_narrow | rbac | 1,500 | 0 | 6.128 | 10.2 | 12.5 | 5.961 | 6.301 | 10.0 | 10.5 |  | 965.0 |
+| lookup | M | cyclic | rebac_cte | 1,500 | 0 | 928.3 | 1,027 | 1,088 | 926.9 | 929.1 | 1,016 | 1,045 |  | 2,085 |
+| lookup | M | cyclic | rebac_closure | 1,500 | 0 | 3.624 | 4.075 | 4.908 | 3.604 | 3.641 | 3.947 | 4.219 |  | 2,085 |
+| lookup | M | cyclic | rbac | 1,500 | 0 | 5.075 | 7.053 | 9.361 | 5.047 | 5.122 | 6.233 | 7.182 |  | 2,085 |
+| lookup | M | diamond_heavy | rebac_cte | 1,500 | 0 | 22.5 | 53.6 | 64.6 | 22.3 | 22.9 | 52.1 | 54.1 |  | 530.6 |
+| lookup | M | diamond_heavy | rebac_closure | 1,500 | 0 | 1.967 | 5.240 | 6.633 | 1.851 | 2.208 | 4.645 | 5.524 |  | 530.6 |
+| lookup | M | diamond_heavy | rbac | 1,500 | 0 | 3.137 | 6.724 | 8.386 | 2.488 | 3.660 | 6.297 | 7.067 |  | 530.6 |
+| lookup | L | shallow_wide | rebac_cte | 300 | 0 | 7.455 | 26.5 | 33.9 | 7.242 | 7.597 | 24.3 | 28.9 |  | 216.2 |
+| lookup | L | shallow_wide | rebac_closure | 300 | 0 | 0.627 | 2.682 | 3.756 | 0.359 | 0.818 | 1.689 | 2.985 |  | 216.2 |
+| lookup | L | shallow_wide | rbac | 300 | 0 | 0.959 | 4.439 | 6.328 | 0.551 | 1.337 | 2.732 | 5.694 |  | 216.2 |
+| lookup | L | deep_narrow | rebac_cte | 300 | 0 | 57.7 | 130.3 | 166.3 | 55.6 | 59.0 | 126.2 | 135.2 |  | 1,393 |
+| lookup | L | deep_narrow | rebac_closure | 300 | 0 | 4.976 | 11.6 | 16.2 | 4.761 | 5.052 | 11.1 | 12.1 |  | 1,393 |
+| lookup | L | deep_narrow | rbac | 300 | 0 | 8.620 | 20.6 | 26.5 | 8.477 | 9.117 | 18.6 | 22.3 |  | 1,393 |
+| lookup | L | cyclic | rebac_cte | 300 | 0 | 19,140 | 23,786 | 25,222 | 17,356 | 20,609 | 20,809 | 24,794 |  | 18,843 |
+| lookup | L | cyclic | rbac | 300 | 0 | 173.4 | 233.6 | 263.9 | 126.9 | 198.1 | 175.3 | 239.7 |  | 18,843 |
+| lookup | L | diamond_heavy | rebac_cte | 300 | 0 | 71.8 | 229.3 | 281.2 | 69.4 | 73.3 | 221.7 | 233.1 |  | 1,703 |
+| lookup | L | diamond_heavy | rebac_closure | 300 | 0 | 5.365 | 22.2 | 27.6 | 5.108 | 5.704 | 21.1 | 22.3 |  | 1,703 |
+| lookup | L | diamond_heavy | rbac | 300 | 0 | 19.8 | 43.7 | 52.4 | 18.0 | 21.5 | 38.4 | 45.2 |  | 1,703 |
+| lookup | XL | shallow_wide | rebac_cte | 150 | 0 | 7.549 | 29.0 | 32.4 | 7.352 | 7.750 | 26.5 | 28.3 |  | 136.5 |
+| lookup | XL | shallow_wide | rebac_closure | 150 | 0 | 0.642 | 2.041 | 2.627 | 0.446 | 0.771 | 1.464 | 2.352 |  | 136.5 |
+| lookup | XL | shallow_wide | rbac | 150 | 0 | 0.964 | 4.063 | 5.752 | 0.883 | 1.238 | 2.782 | 5.027 |  | 136.5 |
+| lookup | XL | deep_narrow | rebac_cte | 150 | 0 | 59.6 | 136.2 | 159.6 | 57.9 | 61.9 | 129.3 | 139.6 |  | 1,376 |
+| lookup | XL | deep_narrow | rbac | 150 | 0 | 12.8 | 32.0 | 38.3 | 9.803 | 14.8 | 27.7 | 36.3 |  | 1,376 |
+| lookup | XL | cyclic | rebac_cte | 1 | 149 | 7,974 | 7,974 | 7,974 | 7,974 | 7,974 | 7,974 | 7,974 | skipped_after_timeouts=128, timeout=20, depth_limit=1 | 2,544 |
+| lookup | XL | diamond_heavy | rebac_cte | 150 | 0 | 50.0 | 237.6 | 278.3 | 47.2 | 52.8 | 221.0 | 226.5 |  | 3,218 |
+| lookup | XL | diamond_heavy | rbac | 150 | 0 | 13.2 | 38.2 | 46.8 | 12.9 | 14.9 | 35.6 | 43.2 |  | 3,218 |

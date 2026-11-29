@@ -1,0 +1,9 @@
+scale,shape,metric,value
+S,deep_narrow,active_tuples,959
+S,deep_narrow,closure_rows,58207
+S,deep_narrow,rbac_group_roles,15
+S,deep_narrow,rbac_singleton_roles,110
+S,deep_narrow,rbac_roles_with_permissions,124
+S,deep_narrow,rbac_permissions,474
+S,deep_narrow,rbac_user_role_assignments,1269
+S,deep_narrow,rbac_role_permission_assignments,4828

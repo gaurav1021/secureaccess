@@ -1,0 +1,24 @@
+[2026-11-29 01:10:14] RUN start: profile full, scales ['XL'], shapes ['cyclic'], resume True
+[2026-11-29 01:10:19] XL_cyclic: generate
+[2026-11-29 01:10:20] XL_cyclic: load (968993 tuples)
+[2026-11-29 02:11:04] XL_cyclic: workloads (available: ['rebac_cte'])
+[2026-11-29 02:11:46] XL_cyclic: reads
+[2026-11-29 03:49:45] XL_cyclic: writes
+[2026-11-29 03:49:46] XL_cyclic: mixed
+[2026-11-29 05:14:26] XL_cyclic: consistency
+[2026-11-29 05:14:28] XL_cyclic: plans
+[2026-11-29 05:14:59] XL_cyclic: verify
+[2026-11-29 05:15:01] XL_cyclic: completed
+[2026-11-29 05:15:03] RUN finished
+[2026-11-29 05:15:29] RUN start: profile full, scales ['XL'], shapes ['diamond_heavy'], resume True
+[2026-11-29 05:15:33] XL_diamond_heavy: generate
+[2026-11-29 05:15:34] XL_diamond_heavy: load (972543 tuples)
+[2026-11-29 05:50:57] XL_diamond_heavy: workloads (available: ['rebac_cte', 'rbac'])
+[2026-11-29 05:51:00] XL_diamond_heavy: reads
+[2026-11-29 05:51:40] XL_diamond_heavy: writes
+[2026-11-29 05:52:14] XL_diamond_heavy: mixed
+[2026-11-29 05:52:53] XL_diamond_heavy: consistency
+[2026-11-29 05:52:57] XL_diamond_heavy: plans
+[2026-11-29 05:52:57] XL_diamond_heavy: verify
+[2026-11-29 05:56:26] XL_diamond_heavy: completed
+[2026-11-29 05:56:28] RUN finished

@@ -1,0 +1,11 @@
+step,started_local,ended_local,seconds,on_ac_before,on_ac_after,battery_percent_after
+load,2026-11-28 23:48:57,2026-11-28 23:49:19,21.9,True,True,100
+allvisible_auto,2026-11-28 23:49:20,2026-11-28 23:49:29,9.1,True,True,100
+allvisible_generic,2026-11-28 23:49:29,2026-11-28 23:49:32,3.4,True,True,100
+allvisible_custom,2026-11-28 23:49:32,2026-11-28 23:49:42,9.4,True,True,100
+allvisible_jit_off,2026-11-28 23:49:42,2026-11-28 23:49:51,9.1,True,True,100
+A_writes,2026-11-28 23:49:51,2026-11-28 23:49:51,0.5,True,True,100
+afterwrites_auto,2026-11-28 23:49:51,2026-11-28 23:49:55,3.4,True,True,100
+afterwrites_generic,2026-11-28 23:49:55,2026-11-28 23:49:58,3.2,True,True,100
+afterwrites_custom,2026-11-28 23:49:58,2026-11-28 23:50:07,9.5,True,True,100
+afterwrites_jit_off,2026-11-28 23:50:07,2026-11-28 23:50:11,3.3,True,True,100

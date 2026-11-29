@@ -1,0 +1,9 @@
+scale,shape,metric,value
+XL,diamond_heavy,active_tuples,972543
+XL,diamond_heavy,closure_rows,
+XL,diamond_heavy,rbac_group_roles,15000
+XL,diamond_heavy,rbac_singleton_roles,110589
+XL,diamond_heavy,rbac_roles_with_permissions,125064
+XL,diamond_heavy,rbac_permissions,350907
+XL,diamond_heavy,rbac_user_role_assignments,2292164
+XL,diamond_heavy,rbac_role_permission_assignments,8606651

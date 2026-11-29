@@ -290,17 +290,20 @@ def check(report: Path) -> int:
 
 
 def tables_match_raw(results: Path) -> int:
-    """Regenerate the tables from <results>/raw (plus env.json, logs/ and power_events.csv, the other
-    inputs of secureaccess.analysis) and compare them with <results>/tables."""
+    """Regenerate the tables from <results>/raw and every other input of secureaccess.analysis
+    (env.json, manifest.json, logs/, power_events.csv, investigation/, ...: everything in <results>
+    except the generated tables/ and figures/) and compare them with <results>/tables."""
     import shutil
     with tempfile.TemporaryDirectory() as tmp:
         tmp_results = Path(tmp) / "results"
-        shutil.copytree(results / "raw", tmp_results / "raw")
-        for name in ("env.json", "power_events.csv"):
-            if (results / name).exists():
-                shutil.copy2(results / name, tmp_results / name)
-        if (results / "logs").exists():
-            shutil.copytree(results / "logs", tmp_results / "logs")
+        tmp_results.mkdir()
+        for entry in sorted(results.iterdir()):
+            if entry.name in ("tables", "figures") or (entry.is_dir() and (entry / "raw").is_dir()):
+                continue                       # generated output, or a nested results directory
+            if entry.is_dir():
+                shutil.copytree(entry, tmp_results / entry.name)
+            else:
+                shutil.copy2(entry, tmp_results / entry.name)
         subprocess.run([sys.executable, "-m", "secureaccess.analysis", str(tmp_results)], cwd=ROOT, check=True,
                        stdout=subprocess.DEVNULL)
         bad = 0

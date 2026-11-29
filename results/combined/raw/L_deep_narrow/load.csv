@@ -1,0 +1,6 @@
+scale,shape,step,seconds,rows,status,detail
+L,deep_narrow,power_before,,,ok,"{""on_ac"": true, ""power_scheme"": ""Balanced"", ""cpu_load_percent"": null, ""battery_percent"": 100, ""free_commit_gb"": 52.88, ""free_ram_gb"": 15.81}"
+L,deep_narrow,copy_load,2.533,96000,ok,entities=56500 seed=3648559863
+L,deep_narrow,build_rebac_closure,1833.4,32373887,ok,
+L,deep_narrow,build_rbac,45.367,881198,ok,
+L,deep_narrow,vacuum_analyze,25.402,,ok,
