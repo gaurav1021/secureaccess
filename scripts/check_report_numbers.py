@@ -26,7 +26,7 @@ Citation rules (what the report must follow)
       reference markers like [3], read:write ratio labels like 100:1, and the words
       "Figure N" / "Table N" / "Section N". Headings must not contain numbers.
 
-Usage:  python scripts/check_report_numbers.py [report/report.md] [--results results]
+Usage:  python scripts/check_report_numbers.py [report/report.md] [--results-dir results]
 Exit code 0 when every number is traced; 1 otherwise (each failure is printed).
 
 Known limitations
@@ -325,8 +325,9 @@ def main(argv: list[str]) -> int:
     """Usage: check_report_numbers.py [report.md] [--results <results-directory>]"""
     args = list(argv[1:])
     results = ROOT / "results"
-    if "--results" in args:
-        i = args.index("--results")
+    opt = "--results-dir" if "--results-dir" in args else "--results"
+    if opt in args:
+        i = args.index(opt)
         results = Path(args[i + 1]).resolve()
         del args[i:i + 2]
     report = Path(args[0]) if args else ROOT / "report" / "report.md"

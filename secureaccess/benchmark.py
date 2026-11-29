@@ -27,8 +27,12 @@ statement_timeout per operation. Timeouts, depth-limit errors and other errors a
 recorded as results, never discarded. The harness refuses to start on battery power
 or while a server setting waits for a restart; env.json records the settings.
 
-Output layout (under the chosen output directory):
+Output layout (under the results directory, --results-dir, default results/):
   env.json                     machine, PostgreSQL settings, driver, git commit, profile
+  logs/run_<scales>.log        the harness's console output (appended on --resume)
+  power_log.csv                the power watchdog's readings: start, every change, stop
+  power_events.csv             Windows power-source changes (Kernel-Power event 105) during the run
+  progress.json                finished configurations (for --resume)
   raw/<scale>_<shape>/load.csv, storage.csv, expressiveness.csv, verify.csv (plain CSV) and
                      workload_checks, reads, writes, mixed, consistency (.csv.gz, gzip-compressed CSV)
   plans/<scale>_<shape>/<strategy>_<operation>.txt
@@ -45,6 +49,10 @@ Known limitations:
   inserted are counted from pg_stat_all_tables.n_tup_ins, which includes rows of
   aborted transactions.
 - The consistency experiment adds one probe user to the benchmark database.
+- Power: a PowerWatchdog (runcontrol) polls the power source every 30 s. On battery the running
+  configuration is cancelled and left unfinished, the run exits with code 75
+  (POWER_LOST_EXIT), and --resume re-runs that configuration from the start. Up to one poll
+  interval can run on battery before the cancellation.
 """
 
 from __future__ import annotations
@@ -73,7 +81,7 @@ from secureaccess.db import REPO_ROOT, connect
 from secureaccess.generator import SHAPES, Graph, config_seed, generate, load_graph, reset_bench
 from secureaccess.oracle import Oracle, RelationTuple
 from secureaccess.oracle_loader import load_namespace
-from secureaccess.runcontrol import CapExceeded, Guard, Progress, TimeoutBudget
+from secureaccess.runcontrol import CapExceeded, Guard, PowerLost, PowerWatchdog, Progress, TimeoutBudget
 from secureaccess.workload import (CheckOp, WriteOp, build_checks, build_expands, build_lookups,
                                    build_writes, oracle_after, pending_label)
 
@@ -144,10 +152,83 @@ PROFILES: dict[str, Profile] = {
 
 # --- environment -----------------------------------------------------------------------
 
+def _ts() -> str:
+    """Log-line timestamp (local time, with the date, so logs can be overlaid with power events)."""
+    return f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+
+
+POWER_LOST_EXIT = 75          # exit code of a run stopped because the machine switched to battery
+
+
+def export_power_events(out: Path, since: datetime) -> None:
+    """Write the Windows power-source changes (System log, Kernel-Power event 105) since `since`
+    (local time) to <out>/power_events.csv, in the format results/power_events.csv uses."""
+    script = (
+        f"$s = [datetime]'{since:%Y-%m-%d %H:%M:%S}';"
+        "$e = Get-WinEvent -FilterHashtable @{LogName='System'; Id=105; StartTime=$s} -ErrorAction SilentlyContinue"
+        " | Sort-Object TimeCreated;"
+        "@($e | ForEach-Object { $x = [xml]$_.ToXml(); $d = @{};"
+        " foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = $n.'#text' };"
+        " [pscustomobject]@{ local_time = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss');"
+        " utc_time = $_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ');"
+        " ac_online = $d['AcOnline']; remaining_capacity_mwh = $d['RemainingCapacity'];"
+        " full_charge_capacity_mwh = $d['FullChargeCapacity'] } })")
+    raw = subprocess.run(["powershell", "-NoProfile", "-Command", script + " | ConvertTo-Json -Compress"],
+                         capture_output=True, text=True).stdout.strip()
+    rows = json.loads(raw) if raw else []
+    rows = [rows] if isinstance(rows, dict) else rows
+    fields = ["local_time", "utc_time", "ac_online", "remaining_capacity_mwh", "full_charge_capacity_mwh"]
+    with (out / "power_events.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fields, lineterminator="\n")
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: str(r.get(k, "")).lower() if k == "ac_online" else r.get(k, "") for k in fields})
+
+
+class _Tee:
+    """Copy everything written to stdout into a log file as well."""
+
+    def __init__(self, stream: object, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.stream, self.file = stream, path.open("a", encoding="utf-8")
+
+    def write(self, text: str) -> int:
+        self.file.write(text)
+        self.file.flush()
+        return self.stream.write(text)      # type: ignore[attr-defined]
+
+    def flush(self) -> None:
+        self.file.flush()
+        self.stream.flush()                 # type: ignore[attr-defined]
+
+    def close(self) -> None:
+        self.file.close()
+
+
 def _powershell_json(script: str) -> dict:
     out = subprocess.run(["powershell", "-NoProfile", "-Command", script + " | ConvertTo-Json -Compress"],
                          capture_output=True, text=True).stdout
     return json.loads(out) if out.strip() else {}
+
+
+def quick_power() -> dict:
+    """Power source and battery level from kernel32.GetSystemPowerStatus: no process is started, so
+    the power watchdog can poll it during measurements without adding load (power_snapshot runs
+    PowerShell and is used only before and after configurations)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SystemPowerStatus(ctypes.Structure):
+        _fields_ = [("ACLineStatus", wintypes.BYTE), ("BatteryFlag", wintypes.BYTE),
+                    ("BatteryLifePercent", wintypes.BYTE), ("SystemStatusFlag", wintypes.BYTE),
+                    ("BatteryLifeTime", wintypes.DWORD), ("BatteryFullLifeTime", wintypes.DWORD)]
+
+    st = SystemPowerStatus()
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(st)):      # type: ignore[attr-defined]
+        return {"on_ac": True, "battery_percent": None, "power_scheme": None, "error": "GetSystemPowerStatus failed"}
+    ac = st.ACLineStatus & 0xFF                     # 0 offline (battery), 1 online, 255 unknown
+    pct = st.BatteryLifePercent & 0xFF              # 255 = unknown
+    return {"on_ac": ac != 0, "battery_percent": None if pct == 255 else pct, "power_scheme": None}
 
 
 def power_snapshot() -> dict:
@@ -389,7 +470,9 @@ def phase_load(cfg: Config, graph: Graph) -> None:
                     cfg.build_seconds[name] = out.latency_ns / 1e9
                     continue
                 # Infeasible for this strategy: measure how far the build got (its rows were
-                # rolled back), free its space, continue with the others.
+                # rolled back), free its space, continue with the others. A build cancelled
+                # because the machine switched to battery is not infeasible: PowerLost.
+                cfg.guard.check_power()
                 conn.execute("SET statement_timeout = 0")
                 after = insert_counts(conn)
                 inserted = {k: after[k] - before.get(k, 0) for k in after if after[k] != before.get(k, 0)}
@@ -555,7 +638,7 @@ def _undo(adapter: object, conn: psycopg.Connection, w: WriteOp) -> tuple[Outcom
     if out.status == "ok":
         return out, "undo"
     if GUARD is not None and GUARD.reason is not None:
-        raise CapExceeded(GUARD.reason)          # the configuration ends; the next one reloads the database
+        GUARD.check()                            # CapExceeded or PowerLost: the configuration ends
     previous = conn.execute("SHOW statement_timeout").fetchone()
     conn.execute("SET statement_timeout = 0")
     try:
@@ -774,8 +857,11 @@ def phase_verify(cfg: Config) -> None:
         log.close()
 
 
-def run_config(scale: str, shape: str, profile: Profile, strategies: list[str], out: Path, base_seed: int) -> str:
-    """Run one configuration. Returns "completed", or "infeasible" when a cap ended it early."""
+def run_config(scale: str, shape: str, profile: Profile, strategies: list[str], out: Path, base_seed: int,
+               watchdog: PowerWatchdog | None = None) -> str:
+    """Run one configuration. Returns "completed", or "infeasible" when a cap ended it early.
+    Raises PowerLost when the watchdog saw the machine switch to battery (nothing is recorded as
+    infeasible; the caller leaves the configuration unfinished)."""
     global GUARD
     tag = f"{scale}_{shape}"
     for d in (out / "raw" / tag, out / "plans" / tag):       # a re-run (e.g. after a crash) starts clean
@@ -783,17 +869,21 @@ def run_config(scale: str, shape: str, profile: Profile, strategies: list[str], 
     guard = Guard(profile.config_time_cap_s,
                   None if profile.disk_cap_gb is None else int(profile.disk_cap_gb * 2**30)).start()
     GUARD = guard
+    if watchdog is not None:
+        watchdog.current_guard, watchdog.current_config = guard, tag
+        if watchdog.enforce and watchdog.on_battery:
+            guard.trip_power("on battery at the start of the configuration")
     cfg = Config(scale, shape, profile, strategies, out / "raw" / tag, out / "plans" / tag, base_seed,
                  guard=guard, budget=TimeoutBudget(profile.timeout_skip_after))
     label = "generate"
     try:
-        print(f"[{datetime.now():%H:%M:%S}] {tag}: generate", flush=True)
+        print(f"[{_ts()}] {tag}: generate", flush=True)
         graph = generate(shape, scale, base_seed)
         label = "load"
-        print(f"[{datetime.now():%H:%M:%S}] {tag}: load ({len(graph.tuples)} tuples)", flush=True)
+        print(f"[{_ts()}] {tag}: load ({len(graph.tuples)} tuples)", flush=True)
         phase_load(cfg, graph)
         label = "workloads"
-        print(f"[{datetime.now():%H:%M:%S}] {tag}: workloads (available: {cfg.available})", flush=True)
+        print(f"[{_ts()}] {tag}: workloads (available: {cfg.available})", flush=True)
         with connect("bench") as conn:
             namespace = load_namespace(conn)
         oracle = Oracle(namespace, [RelationTuple(*t, valid_from=datetime(2000, 1, 1, tzinfo=UTC))
@@ -812,17 +902,27 @@ def run_config(scale: str, shape: str, profile: Profile, strategies: list[str], 
                              ("consistency", lambda: phase_consistency(cfg, graph)),
                              ("plans", lambda: phase_plans(cfg, checks, lookups, expands, writes)),
                              ("verify", lambda: phase_verify(cfg) if profile.verify else None)):
-            print(f"[{datetime.now():%H:%M:%S}] {tag}: {label}", flush=True)
+            print(f"[{_ts()}] {tag}: {label}", flush=True)
             phase()
         status = "completed"
+    except PowerLost as exc:
+        print(f"[{_ts()}] {tag}: POWER LOST in {label}: {exc}; configuration abandoned", flush=True)
+        raise
     except CapExceeded as exc:
         cfg.record_infeasible("config", "", label, str(exc), "phases from this one on did not complete")
-        print(f"[{datetime.now():%H:%M:%S}] {tag}: INFEASIBLE in {label}: {exc}", flush=True)
+        print(f"[{_ts()}] {tag}: INFEASIBLE in {label}: {exc}", flush=True)
         status = "infeasible"
+    except Exception as exc:
+        if guard.power_lost:                 # a statement cancelled by the power watchdog
+            print(f"[{_ts()}] {tag}: POWER LOST in {label}: {guard.reason}; configuration abandoned", flush=True)
+            raise PowerLost(guard.reason or "switched to battery") from exc
+        raise
     finally:
         guard.stop()
         GUARD = None
-    print(f"[{datetime.now():%H:%M:%S}] {tag}: {status}", flush=True)
+        if watchdog is not None:
+            watchdog.current_guard, watchdog.current_config = None, ""
+    print(f"[{_ts()}] {tag}: {status}", flush=True)
     return status
 
 
@@ -853,15 +953,21 @@ def config_problems(raw: Path) -> list[str]:
 
 
 def run(out: Path, profile_name: str, scales: list[str], shapes: list[str], strategies: list[str],
-        base_seed: int = 42, allow_battery: bool = False, resume: bool = False) -> None:
-    """Run every (scale, shape) configuration. With resume=True, configurations already finished
-    (completed or infeasible) in out/progress.json are skipped; the rest run from scratch."""
+        base_seed: int = 42, allow_battery: bool = False, resume: bool = False,
+        power_probe: Callable[[], dict] | None = None, power_poll_s: float = 30.0) -> None:
+    """Run every (scale, shape) configuration into the results directory `out`. With resume=True,
+    configurations already finished (completed or infeasible) in out/progress.json are skipped; the
+    rest run from scratch. Every output goes under `out` (see the module docstring). If the machine
+    switches to battery (and allow_battery is False), the running configuration is abandoned and
+    the run exits with SystemExit(POWER_LOST_EXIT); --resume continues it."""
+    probe = power_probe or power_snapshot          # full reading: start check, env.json, progress
+    watch_probe = power_probe or quick_power       # the watchdog's 30 s polls
     profile = PROFILES[profile_name]
     progress = Progress(out) if (out / "progress.json").exists() else None
     if progress is not None and progress.configs and not resume:
         raise SystemExit(f"{out} already holds a run ({len(progress.configs)} configurations finished); "
-                         "pass --resume to continue it or choose another --out")
-    power = power_snapshot()
+                         "pass --resume to continue it or choose another --results-dir")
+    power = probe()
     if not power.get("on_ac", True) and not allow_battery:
         raise SystemExit("refusing to benchmark on battery power (pass --allow-battery to record anyway)")
     with connect("bench") as conn:
@@ -869,6 +975,21 @@ def run(out: Path, profile_name: str, scales: list[str], shapes: list[str], stra
     if unapplied:
         raise SystemExit(f"refusing to benchmark: server settings not applied yet: {unapplied} (restart PostgreSQL)")
     out.mkdir(parents=True, exist_ok=True)
+    tee = _Tee(sys.stdout, out / "logs" / f"run_{'_'.join(scales)}.log")
+    stdout, sys.stdout = sys.stdout, tee           # type: ignore[assignment]
+    try:
+        _run(out, profile_name, profile, scales, shapes, strategies, base_seed, allow_battery, resume,
+             progress, probe, watch_probe, power_poll_s)
+    finally:
+        sys.stdout = stdout
+        tee.close()
+
+
+def _run(out: Path, profile_name: str, profile: Profile, scales: list[str], shapes: list[str],
+         strategies: list[str], base_seed: int, allow_battery: bool, resume: bool, progress: Progress | None,
+         probe: Callable[[], dict], watch_probe: Callable[[], dict], power_poll_s: float) -> None:
+    print(f"[{_ts()}] RUN start: profile {profile_name}, scales {scales}, shapes {shapes}, resume {resume}",
+          flush=True)
     progress = progress or Progress(out)
     env_path = out / "env.json"
     if resume and env_path.exists():
@@ -878,21 +999,42 @@ def run(out: Path, profile_name: str, scales: list[str], shapes: list[str], stra
         env = capture_env(profile_name, profile, base_seed)
     env["run"] = {"scales": scales, "shapes": shapes, "strategies": strategies, "allow_battery": allow_battery}
     env_path.write_text(json.dumps(env, indent=2, default=str) + "\n", encoding="utf-8")
-    progress.start_segment({"resume": resume, "power": power_snapshot()})
+    progress.start_segment({"resume": resume, "power": probe()})
+    first_start = datetime.fromisoformat(str(progress.data["segments"][0]["started_at"])).astimezone()   # type: ignore[index]
+    watchdog = PowerWatchdog(watch_probe, out / "power_log.csv", power_poll_s, enforce=not allow_battery).start()
+    try:
+        _run_configs(out, profile, scales, shapes, strategies, base_seed, progress, watchdog)
+    except PowerLost as exc:
+        env["power_lost"] = {"at": datetime.now(UTC).isoformat(), "reason": str(exc)}
+        env["power_at_end"] = probe()
+        (out / "env.json").write_text(json.dumps(env, indent=2, default=str) + "\n", encoding="utf-8")
+        print(f"[{_ts()}] RUN stopped: {exc}. Re-run the same command with --resume on mains power.", flush=True)
+        raise SystemExit(POWER_LOST_EXIT) from exc
+    finally:
+        if watchdog is not None:
+            watchdog.stop()
+        export_power_events(out, first_start.replace(tzinfo=None))
+    env["finished_at"] = datetime.now(UTC).isoformat()
+    env["power_at_end"] = probe()
+    (out / "env.json").write_text(json.dumps(env, indent=2, default=str) + "\n", encoding="utf-8")
+    print(f"[{_ts()}] RUN finished", flush=True)
+
+
+def _run_configs(out: Path, profile: Profile, scales: list[str], shapes: list[str], strategies: list[str],
+                 base_seed: int, progress: Progress, watchdog: PowerWatchdog | None) -> None:
     for scale in scales:
         for shape in shapes:
             if shape not in SHAPES:
                 raise ValueError(f"unknown shape {shape!r}")
             tag = f"{scale}_{shape}"
             if progress.finished(tag):
-                print(f"[{datetime.now():%H:%M:%S}] {tag}: already {progress.configs[tag]['status']}, skipped", flush=True)
+                print(f"[{_ts()}] {tag}: already {progress.configs[tag]['status']}, skipped", flush=True)
                 continue
-            status = run_config(scale, shape, profile.for_scale(scale), strategies, out, base_seed)
+            if watchdog is not None:
+                watchdog.check()             # on battery between configurations: stop before starting
+            status = run_config(scale, shape, profile.for_scale(scale), strategies, out, base_seed, watchdog)
             problems = config_problems(out / "raw" / tag)
             if problems:                # not marked finished: --resume re-runs it once fixed
                 raise SystemExit(f"{tag}: stopping the run: " + "; ".join(problems))
             progress.mark(tag, status)
-    env["finished_at"] = datetime.now(UTC).isoformat()
-    env["power_at_end"] = power_snapshot()
-    (out / "env.json").write_text(json.dumps(env, indent=2, default=str) + "\n", encoding="utf-8")
 

@@ -13,7 +13,7 @@ Statistics:
 Mixed workloads: total client-side time of each 2002-operation sequence, the per-ratio
 ranking of strategies, and whether the ranking changes between ratios (crossover).
 
-Usage:  python -m secureaccess.analysis <results-directory>
+Usage:  python -m secureaccess.analysis [--results-dir] <results-directory>   (default results/)
 
 Known limitations:
 - Percentiles of a strategy whose operations partly timed out describe only the
@@ -736,15 +736,24 @@ def table_design(out: Path) -> None:
 
 
 def _parse_logs(results: Path) -> pd.DataFrame:
-    """Phase start times from the harness logs (results/logs/run_<scale>.log). Lines are
-    '[YYYY-MM-DD HH:MM:SS] LAUNCHER ...' or '[HH:MM:SS] <scale>_<shape>: <phase> ...'; the date is
-    carried from the last launcher line and advanced when the clock wraps past midnight."""
+    """Phase start times from the harness logs (<results>/logs/run_*.log). Lines are
+    '[YYYY-MM-DD HH:MM:SS] LAUNCHER ...' or '[HH:MM:SS] <scale>_<shape>: <phase> ...' (the Phase 7
+    launcher; the date is carried from the last launcher line and advanced when the clock wraps
+    past midnight), or '[YYYY-MM-DD HH:MM:SS] <scale>_<shape>: <phase> ...' (the harness's own log).
+    A configuration that was started more than once (abandoned after a power loss, then resumed)
+    keeps only the events of its last attempt."""
     events = []
     for log in sorted((results / "logs").glob("run_*.log")):
         day = None
         last = None
         for line in log.read_text(encoding="utf-8").splitlines():
-            m = re.match(r"\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})\] LAUNCHER", line)
+            m = re.match(r"\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})\] (S|M|L|XL)_(\w+?): (\w+)", line)
+            if m:
+                day = pd.Timestamp(m.group(1))
+                last = pd.Timestamp(f"{m.group(1)} {m.group(2)}")
+                events.append({"scale": m.group(3), "shape": m.group(4), "event": m.group(5), "time": last})
+                continue
+            m = re.match(r"\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})\] (?:LAUNCHER|RUN)", line)
             if m:
                 day = pd.Timestamp(m.group(1))
                 last = pd.Timestamp(f"{m.group(1)} {m.group(2)}")
@@ -758,7 +767,14 @@ def _parse_logs(results: Path) -> pd.DataFrame:
                 ts += pd.Timedelta(days=1)
             last = ts
             events.append({"scale": m.group(2), "shape": m.group(3), "event": m.group(4), "time": ts})
-    return pd.DataFrame(events)
+    ev = pd.DataFrame(events)
+    if ev.empty:
+        return ev
+    keep = []
+    for _, g in ev.groupby(["scale", "shape"], sort=False):
+        starts = g[g.event == "generate"].time
+        keep.append(g[g.time >= starts.max()] if len(starts) else g)
+    return pd.concat(keep).reset_index(drop=True)
 
 
 def _battery_intervals(results: Path) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
@@ -853,15 +869,20 @@ def tables_over_limit(writes: pd.DataFrame, mixed: pd.DataFrame, timeout_s: floa
         return pd.DataFrame()
     limit_ms = timeout_s * 1000
     frames = []
+    def done(df: pd.DataFrame) -> pd.Series:      # completed, or completed and reclassified as a timeout
+        return (df.status == "ok") | (df["reclassified"] if "reclassified" in df else False)
+
     if not writes.empty:
-        w = writes[(writes.status == "ok") & (writes.ms > limit_ms)].copy()
+        w = writes[done(writes) & (writes.ms > limit_ms)].copy()
         w["source_phase"] = "writes"
-        frames.append(w[["scale", "shape", "strategy", "op_type", "source_phase", "phase", "rep", "seq", "ms"]])
+        frames.append(w[["scale", "shape", "strategy", "op_type", "source_phase", "phase", "rep", "seq", "ms"]
+                        + (["reclassified"] if "reclassified" in w else [])])
     if not mixed.empty:
-        m = mixed[mixed.kind.isin(["write", "write_tail"]) & (mixed.status == "ok") & (mixed.ms > limit_ms)].copy()
+        m = mixed[mixed.kind.isin(["write", "write_tail"]) & done(mixed) & (mixed.ms > limit_ms)].copy()
         m["source_phase"] = "mixed"
         m["rep"] = m.ratio.map(lambda r: f"ratio {r}:1")
-        frames.append(m[["scale", "shape", "strategy", "op_type", "source_phase", "phase", "rep", "seq", "ms"]])
+        frames.append(m[["scale", "shape", "strategy", "op_type", "source_phase", "phase", "rep", "seq", "ms"]
+                        + (["reclassified"] if "reclassified" in m else [])])
     t = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     # undo retries (benchmark._undo): the first retry on a connection, per connection
     retries = []
@@ -893,7 +914,9 @@ def tables_over_limit(writes: pd.DataFrame, mixed: pd.DataFrame, timeout_s: floa
         float(r.seq) >= first_retry.get((str(r.scale), str(r.shape), str(r.strategy), r.source_phase,
                                          f"rep {r.rep}" if r.source_phase == "writes" else str(r.rep)), float("inf"))
         for r in t.itertuples()]
-    t["status"] = "over_limit"
+    t["status"] = ["timeout (reclassified)" if r else "over_limit"
+                   for r in (t["reclassified"] if "reclassified" in t else [False] * len(t))]
+    t = t.drop(columns=[c for c in ("reclassified",) if c in t])
     t["seconds"] = t.pop("ms") / 1000
     write_table(out, "over_limit", f"Writes labelled over_limit: completed, but client-side time over {timeout_s:g} s", [
         "The raw status of these writes is ok. statement_timeout bounds a statement's execution in the server "
@@ -904,8 +927,8 @@ def tables_over_limit(writes: pd.DataFrame, mixed: pd.DataFrame, timeout_s: floa
     counts = (t.groupby(["scale", "shape", "strategy", "op_type", "source_phase"], observed=True)
                .agg(over_limit=("seconds", "size"), after_undo_retry=("after_undo_retry", "sum"),
                     max_seconds=("seconds", "max")).reset_index())
-    done_w = writes[writes.status == "ok"].groupby(["scale", "shape", "strategy", "op_type"], observed=True).size()
-    done_m = (mixed[mixed.kind.isin(["write", "write_tail"]) & (mixed.status == "ok")]
+    done_w = writes[done(writes)].groupby(["scale", "shape", "strategy", "op_type"], observed=True).size()
+    done_m = (mixed[mixed.kind.isin(["write", "write_tail"]) & done(mixed)]
               .groupby(["scale", "shape", "strategy", "op_type"], observed=True).size())
     counts["completed"] = [int((done_w if r.source_phase == "writes" else done_m).get((r.scale, r.shape, r.strategy, r.op_type), 0))
                            for r in counts.itertuples()]
@@ -982,6 +1005,104 @@ def tables_crossover_bracket(gap: pd.DataFrame | None, tot: pd.DataFrame, out: P
         "measured: the ratios between which the fastest strategy changes to A, from the measured totals. "
         "conservative: the same, counting only 'A robust' ratios as A wins. Complete sequences only (mixed.md).",
     ], t)
+
+
+# --- combined results: manifest, provenance, timeout reclassification, investigation ---------
+
+def read_manifest(results: Path) -> dict:
+    """<results>/manifest.json (written when a results directory combines several runs), or {}."""
+    path = results / "manifest.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def reclassify_over_limit(df: pd.DataFrame, timeout_s: float | None, write_kinds: tuple[str, ...] | None) -> pd.DataFrame:
+    """Writes that completed (status ok) but took longer than the statement timeout end to end are
+    recorded as timeouts (reclassified = True), as the fixed harness records them. Applied only when
+    the manifest asks for it, to every configuration alike. Rows other than writes are unchanged.
+    The fixed harness's skip-after-N-timeouts rule is not emulated: later writes stay as recorded."""
+    if df.empty or timeout_s is None:
+        return df
+    df = df.copy()
+    is_write = df.kind.isin(list(write_kinds)) if write_kinds is not None else pd.Series(True, index=df.index)
+    hit = is_write & (df.status == "ok") & (df.ms > timeout_s * 1000)
+    df["reclassified"] = hit
+    df.loc[hit, "status"] = "timeout"
+    return df
+
+
+def table_provenance(manifest: dict, out: Path) -> None:
+    rows = [{"configuration": tag, **{k: v for k, v in info.items() if not isinstance(v, (dict, list))}}
+            for tag, info in sorted(manifest.get("configurations", {}).items(),
+                                    key=lambda kv: (SCALE_ORDER.index(kv[0].split("_")[0]),
+                                                    SHAPE_ORDER.index(kv[0].split("_", 1)[1])))]
+    notes = [f"{k}: {v}" for k, v in manifest.get("notes", {}).items()]
+    write_table(out, "provenance", "Where each configuration's results come from (manifest.json)", notes,
+                pd.DataFrame(rows))
+
+
+INVESTIGATION_STEPS = ["P1_rotated", "P2_rotated", "P3_A_alone", "P4_rotated", "P5_rotated", "P6_A_alone",
+                       "mixed_A", "P7_rotated", "P8_A_alone"]
+
+
+def tables_investigation(results: Path, out: Path) -> None:
+    """Strategy A phase-gap investigation (scripts/investigate_phase_gap.py): median check latency
+    per step on the same checks. A_mixed_checks_ms restricts every step to the checks the mixed
+    sequence ran (its first checks, no write pending), so it compares directly with mixed_A."""
+    root = results / "investigation"
+    if not root.exists():
+        return
+    rows = []
+    for cfg_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+        scale, shape = cfg_dir.name.split("_", 1)
+        steps = pd.read_csv(cfg_dir / "steps.csv") if (cfg_dir / "steps.csv").exists() else pd.DataFrame()
+        mixed = _read(cfg_dir / "mixed_A", "mixed")
+        mixed_idx: set[int] = set()
+        mixed_ms = float("nan")
+        if mixed is not None:
+            m = mixed[mixed.kind == "read"].sort_values("seq").copy()
+            m["ms"] = m.latency_ns / 1e6
+            m["check_index"] = range(len(m))
+            m = m[(m.status == "ok") & (m.phase.isna() | (m.phase.astype(str) == ""))]
+            mixed_idx, mixed_ms = set(m.check_index), float(m.ms.median())
+        base_a = None
+        for step in INVESTIGATION_STEPS:
+            info = steps[steps.step == step] if not steps.empty else pd.DataFrame()
+            row: dict[str, object] = {"scale": scale, "shape": shape, "step": step,
+                                      "started": info.started_local.iloc[0] if len(info) else "",
+                                      "seconds": float(info.seconds.iloc[0]) if len(info) else float("nan"),
+                                      "on_ac": bool(info.on_ac_before.iloc[0]) and bool(info.on_ac_after.iloc[0])
+                                      if len(info) else ""}
+            if step == "mixed_A":
+                row.update(A_median_ms=float("nan"), B_median_ms=float("nan"), C_median_ms=float("nan"),
+                           A_mixed_checks_ms=mixed_ms)
+            else:
+                r = _read(cfg_dir / step, "reads")
+                if r is None:
+                    continue
+                r = r[(r.op == "check") & (r.status == "ok")].copy()
+                r["ms"] = r.latency_ns / 1e6
+                for strategy in STRATEGY_ORDER:
+                    rs = r[r.strategy == strategy]
+                    row[f"{SHORT[strategy]}_median_ms"] = float(rs.ms.median()) if len(rs) else float("nan")
+                ra = r[(r.strategy == "rebac_cte") & r.seq.isin(mixed_idx)]
+                row["A_mixed_checks_ms"] = float(ra.ms.median()) if len(ra) else float("nan")
+            if base_a is None and step == "P1_rotated":
+                base_a = row["A_mixed_checks_ms"]
+            row["A_over_P1"] = (row["A_mixed_checks_ms"] / base_a) if base_a else float("nan")   # type: ignore[operator]
+            rows.append(row)
+    if not rows:
+        return
+    t = pd.DataFrame(rows)[["scale", "shape", "step", "started", "seconds", "on_ac", "A_median_ms", "B_median_ms",
+                            "C_median_ms", "A_mixed_checks_ms", "A_over_P1"]]
+    write_table(out, "investigation", "Strategy A phase-gap investigation: median check latency per step (ms)", [
+        "Steps in order (scripts/investigate_phase_gap.py): P1-P4 reads passes right after load and VACUUM ANALYZE "
+        "(rotated = A, B, C in rotated blocks as in the harness; A_alone = A only); writes = the harness's write "
+        "phase; P5, P6 after the writes; mixed_A = A's mixed sequence at 1000:1; then VACUUM ANALYZE; P7, P8.",
+        "A/B/C_median_ms: over every check of the pass. A_mixed_checks_ms: A's median over the checks the mixed "
+        "sequence ran (with no write pending), for a like-for-like comparison with mixed_A. "
+        "A_over_P1: A_mixed_checks_ms / P1's.",
+    ], t)
+
 
 # --- figures -------------------------------------------------------------------------
 
@@ -1069,6 +1190,15 @@ def analyze(results: Path) -> list[Path]:
     figs.mkdir(parents=True, exist_ok=True)
     reads, writes = load_all(results, "reads"), load_all(results, "writes")
     mixed, cons = load_all(results, "mixed"), load_all(results, "consistency")
+    manifest = read_manifest(results)
+    if manifest.get("reclassify_over_limit_writes"):
+        timeout = statement_timeout_s(results)
+        if not writes.empty:
+            writes = reclassify_over_limit(writes.assign(kind="write"), timeout, None).drop(columns="kind")
+        mixed = reclassify_over_limit(mixed, timeout, ("write", "write_tail"))
+    if manifest:
+        table_provenance(manifest, tables)
+    tables_investigation(results, tables)
     storage, expressiveness = load_all(results, "storage"), load_all(results, "expressiveness")
     load = load_all(results, "load")
     table_environment(results, tables)
@@ -1111,10 +1241,15 @@ def analyze(results: Path) -> list[Path]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
+    """python -m secureaccess.analysis [--results-dir DIR | DIR]  (default results/)"""
+    args = list(argv[1:])
+    if "--results-dir" in args:
+        i = args.index("--results-dir")
+        args = args[:i] + args[i + 1:i + 2] + args[i + 2:]
+    if len(args) > 1 or any(a.startswith("-") for a in args):
         print(__doc__)
         return 2
-    for path in analyze(Path(argv[1])):
+    for path in analyze(Path(args[0]) if args else Path("results")):
         print(path)
     return 0
 

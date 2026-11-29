@@ -12,7 +12,7 @@ Purpose
     (power_by_phase.md, computed from results/power_events.csv) is followed by a dagger (†).
 
 Usage
-    python scripts/build_report.py [--results results] [--template report/report_template.md]
+    python scripts/build_report.py [--results-dir results] [--template report/report_template.md]
                                    [--out report/report.md]
     Run `python -m secureaccess.analysis <results>` and `python scripts/make_report_figures.py
     --results <results>` first. Then check the output with scripts/check_report_numbers.py.
@@ -475,7 +475,7 @@ def render(template: str, ctx: dict[str, str]) -> str:
 def main(argv: list[str]) -> int:
     def arg(name: str, default: str) -> Path:
         return Path(argv[argv.index(name) + 1]) if name in argv else Path(default)
-    results = arg("--results", "results")
+    results = arg("--results-dir", "") if "--results-dir" in argv else arg("--results", "results")
     template = arg("--template", "report/report_template.md")
     out = arg("--out", "report/report.md")
     if not results.is_absolute():

@@ -301,11 +301,13 @@ def fig3_check_latency(path: Path) -> list[str]:
 
 
 def main() -> None:
-    """Usage: python scripts/make_report_figures.py [--results <results-directory>]"""
+    """Usage: python scripts/make_report_figures.py [--results-dir <results-directory>]  (default results/;
+    --results is an alias)"""
     global RAW
     import sys
-    if "--results" in sys.argv:
-        RAW = Path(sys.argv[sys.argv.index("--results") + 1]).resolve() / "raw"
+    for opt in ("--results-dir", "--results"):
+        if opt in sys.argv:
+            RAW = Path(sys.argv[sys.argv.index(opt) + 1]).resolve() / "raw"
     OUT.mkdir(parents=True, exist_ok=True)
     fig1_architecture(OUT / "fig1_architecture.png")
     fig2_seed_check(OUT / "fig2_seed_check.png")

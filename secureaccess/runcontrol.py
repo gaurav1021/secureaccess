@@ -14,19 +14,31 @@ Purpose (Phase 7 requirements):
   * Progress       progress.json in the output directory lists finished configurations
                    (completed or infeasible), so a crashed run resumes with the next
                    configuration; an unfinished configuration is re-run from scratch.
+  * PowerWatchdog  polls the power source every 30 s for the whole run and logs every
+                   change to <results-dir>/power_log.csv. When the machine switches to
+                   battery it trips the running configuration's Guard as a POWER LOSS:
+                   the configuration is cancelled (PowerLost, not CapExceeded), is not
+                   recorded as infeasible and is not marked finished, so --resume re-runs
+                   it from the start. (Added for the re-run after Phase 7, where the
+                   machine ran on battery during parts of four configurations.)
 
 Known limitations:
 - Caps are checked every `poll_s` seconds, so a cap can be overshot by that much
   (plus the time a cancelled statement takes to stop).
 - Wall-clock time includes any machine standby (the environment guard records power state).
+- The power watchdog polls every `poll_s` seconds (30 by default), so up to that much of a
+  configuration can run on battery before it is cancelled; the cancelled attempt's data is
+  deleted when --resume re-runs the configuration.
 """
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,6 +56,11 @@ class CapExceeded(RuntimeError):
     """A per-configuration cap was exceeded; the rest of the configuration is infeasible."""
 
 
+class PowerLost(RuntimeError):
+    """The machine switched to battery: the configuration is abandoned (not infeasible, not
+    finished) and must be re-run from the start on mains power."""
+
+
 class Guard:
     """Watchdog for one configuration's time and disk caps."""
 
@@ -51,6 +68,7 @@ class Guard:
         self.time_cap_s, self.disk_cap_bytes, self.poll_s = time_cap_s, disk_cap_bytes, poll_s
         self.started = time.monotonic()
         self.reason: str | None = None
+        self.power_lost = False                    # reason is a power loss, not a cap
         self.max_db_bytes = 0
         self._pids: set[int] = set()
         self._lock = threading.Lock()
@@ -81,12 +99,26 @@ class Guard:
         return None if self.time_cap_s is None else max(1.0, self.time_cap_s - self.elapsed_s())
 
     def check(self) -> None:
+        """Raise if the configuration must stop: PowerLost for a power loss, CapExceeded for a cap."""
+        if self.power_lost:
+            raise PowerLost(self.reason or "switched to battery")
         if self.reason is not None:
             raise CapExceeded(self.reason)
 
+    def check_power(self) -> None:
+        if self.power_lost:
+            raise PowerLost(self.reason or "switched to battery")
+
+    def trip_power(self, reason: str) -> None:
+        """Called by the PowerWatchdog (another thread): cancel the configuration's backends."""
+        self.power_lost = True
+        self.reason = reason
+        with connect("bench", autocommit=True) as conn:
+            self._cancel_all(conn)
+
     def clear_disk(self) -> None:
         """After freeing space (e.g. dropping an infeasible strategy's rows), resume disk watching."""
-        if self.reason is not None and self.reason.startswith("disk"):
+        if self.reason is not None and self.reason.startswith("disk") and not self.power_lost:
             self.reason = None
 
     # -- watchdog -----------------------------------------------------------------------
@@ -108,10 +140,83 @@ class Guard:
 
     def _trip(self, conn: psycopg.Connection, reason: str) -> None:
         self.reason = reason
+        self._cancel_all(conn)
+
+    def _cancel_all(self, conn: psycopg.Connection) -> None:
         with self._lock:
             pids = list(self._pids)
         for pid in pids:
             conn.execute("SELECT pg_cancel_backend(%s)", (pid,))
+
+
+class PowerWatchdog:
+    """Polls `probe()` (a dict with on_ac, battery_percent, power_scheme) every `poll_s` seconds
+    for the whole run. Logs the first reading, every change of power source and the last reading
+    to `log_path` (CSV). While on battery, `on_battery` is set and the current Guard, if any, is
+    tripped as a power loss."""
+
+    FIELDS = ["local_time", "event", "on_ac", "battery_percent", "power_scheme", "config"]
+
+    def __init__(self, probe: Callable[[], dict], log_path: Path, poll_s: float = 30.0, enforce: bool = True) -> None:
+        """enforce=False (an --allow-battery run): log the power source only, never stop the run."""
+        self.probe, self.log_path, self.poll_s, self.enforce = probe, log_path, poll_s, enforce
+        self.on_battery = False
+        self.current_guard: Guard | None = None
+        self.current_config = ""
+        self._last_ac: bool | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _log(self, event: str, snap: dict) -> None:
+        new = not self.log_path.exists()
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.log_path.open("a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, self.FIELDS)
+            if new:
+                w.writeheader()
+            w.writerow({"local_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "event": event,
+                        "on_ac": snap.get("on_ac"), "battery_percent": snap.get("battery_percent"),
+                        "power_scheme": snap.get("power_scheme"), "config": self.current_config})
+
+    def poll(self) -> bool:
+        """One reading; returns True while on mains power. Trips the current guard on battery."""
+        snap = self.probe()
+        on_ac = bool(snap.get("on_ac", True))
+        if self._last_ac is None:
+            self._log("start", snap)
+        elif on_ac != self._last_ac:
+            self._log("change", snap)
+        self._last_ac = on_ac
+        self.on_battery = not on_ac
+        if self.enforce and not on_ac and self.current_guard is not None and not self.current_guard.power_lost:
+            self.current_guard.trip_power(f"switched to battery ({snap.get('battery_percent')} %)")
+        return on_ac
+
+    def start(self) -> PowerWatchdog:
+        self.poll()
+        self._thread = threading.Thread(target=self._loop, name="power-watchdog", daemon=True)
+        self._thread.start()
+        return self
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.poll_s):
+            try:
+                self.poll()
+            except Exception:              # a failed reading must not kill the watchdog
+                continue
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=60)
+        try:
+            self._log("stop", self.probe())
+        except Exception:
+            pass
+
+    def check(self) -> None:
+        if self.enforce and self.on_battery:
+            raise PowerLost("on battery power")
 
 
 @dataclass
