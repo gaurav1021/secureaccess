@@ -1,0 +1,11 @@
+step,started_local,ended_local,seconds,on_ac_before,on_ac_after,battery_percent_after
+load,2026-11-28 23:46:58,2026-11-28 23:47:20,22.8,True,True,100
+S1_fresh,2026-11-28 23:47:21,2026-11-28 23:47:30,9.0,True,True,100
+A_writes,2026-11-28 23:47:30,2026-11-28 23:47:31,0.6,True,True,100
+S2_after_writes,2026-11-28 23:47:31,2026-11-28 23:47:34,3.5,True,True,100
+vacuum_only,2026-11-28 23:47:34,2026-11-28 23:47:34,0.2,True,True,100
+S3_after_vacuum,2026-11-28 23:47:34,2026-11-28 23:47:44,9.1,True,True,100
+A_writes2,2026-11-28 23:47:44,2026-11-28 23:47:44,0.5,True,True,100
+S4_after_writes2,2026-11-28 23:47:44,2026-11-28 23:47:48,3.7,True,True,100
+analyze_only,2026-11-28 23:47:48,2026-11-28 23:47:48,0.2,True,True,100
+S5_after_analyze,2026-11-28 23:47:48,2026-11-28 23:47:52,3.4,True,True,100

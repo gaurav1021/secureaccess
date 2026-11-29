@@ -24,6 +24,18 @@ Purpose
       P8_A_alone  A only, after the new VACUUM ANALYZE
     Before every step the power source is checked; the script stops on battery.
 
+    --mode state separates VACUUM from ANALYZE (run after the default mode found the database state
+    to be the cause). Steps: load; S1_fresh (A alone, right after VACUUM ANALYZE); A_writes (A's
+    write pairs, one repetition); S2_after_writes; vacuum_only (VACUUM, no ANALYZE); S3_after_vacuum;
+    A_writes2; S4_after_writes2; analyze_only (ANALYZE, no VACUUM); S5_after_analyze. After every
+    S-step it records the tables' statistics (pg_class, pg_stat_user_tables) in stats.csv and A's
+    plans for one ALLOW and one DENY check in <step>/plans/ (session-level auto_explain).
+
+    --mode plancache tests whether the plan cache explains the state effect: A-alone passes with the
+    session setting plan_cache_mode = auto / force_generic_plan / force_custom_plan, and jit = off,
+    first right after load (VACUUM ANALYZE, all pages all-visible), then after A's write pairs.
+    The settings apply only to this process's own sessions (PGOPTIONS); no server setting changes.
+
 Output (under --results-dir, default results/rerun/investigation/<scale>_<shape>/):
     <step>/reads.csv.gz, writes.csv.gz, mixed.csv.gz  raw per-operation data, harness format
     steps.csv                                        step start/end times and power readings
@@ -57,14 +69,124 @@ from secureaccess.runcontrol import Guard, TimeoutBudget
 from secureaccess.workload import build_checks, build_writes
 
 
+TABLES = ("public.entities", "public.users", "public.groups", "public.objects", "public.relationship_tuples",
+          "rebac_closure.closure", "rbac.roles", "rbac.permissions", "rbac.user_roles", "rbac.role_permissions")
+STAT_TABLES = ("public.relationship_tuples", "public.objects", "public.groups", "public.entities")
+
+
+def vacuum_tables(command: str) -> None:
+    with connect("bench", autocommit=True) as conn:
+        for table in TABLES:
+            conn.execute(f"{command} {table}")
+
+
+def record_stats(out: Path, step_name: str) -> None:
+    """pg_class and pg_stat_user_tables figures the planner and executor depend on."""
+    path = out / "stats.csv"
+    new = not path.exists()
+    with connect("bench", autocommit=True) as conn, path.open("a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["step", "table", "relpages", "reltuples", "relallvisible", "n_live_tup", "n_dead_tup",
+                        "n_mod_since_analyze", "n_ins_since_vacuum", "last_autovacuum", "last_autoanalyze",
+                        "last_vacuum", "last_analyze"])
+        for table in STAT_TABLES:
+            row = conn.execute(
+                """SELECT c.relpages, c.reltuples::bigint, c.relallvisible, s.n_live_tup, s.n_dead_tup,
+                          s.n_mod_since_analyze, s.n_ins_since_vacuum, s.last_autovacuum, s.last_autoanalyze,
+                          s.last_vacuum, s.last_analyze
+                     FROM pg_class AS c JOIN pg_stat_user_tables AS s ON s.relid = c.oid
+                    WHERE c.oid = %s::regclass""", (table,)).fetchone()
+            w.writerow([step_name, table, *row])
+
+
+def capture_plans(out: Path, checks: list) -> None:   # type: ignore[type-arg]
+    """A's plans for the deepest ALLOW check and the first DENY check, as benchmark.phase_plans."""
+    import psycopg
+    out.mkdir(parents=True, exist_ok=True)
+    allow = max((c for c in checks if c.expected), key=lambda c: c.depth or 0)
+    deny = next(c for c in checks if not c.expected)
+    with bm.bench_conn(30) as conn:
+        notices: list[str] = []
+        conn.add_notice_handler(lambda d: notices.append(d.message_primary or ""))
+        conn.execute("LOAD 'auto_explain'")
+        for setting in ("log_min_duration = 0", "log_analyze = on", "log_buffers = on", "log_timing = on",
+                        "log_nested_statements = on", "log_level = 'notice'"):
+            conn.execute(f"SET auto_explain.{setting}")
+        a = bm.CteAdapter(conn)
+        for label, c in ((f"check_allow_depth{allow.depth}", allow), ("check_deny", deny)):
+            notices.clear()
+            o = bm.timed(a.check, c.user_id, c.relation, c.object_type, c.object_id)
+            (out / f"rebac_cte_{label}.txt").write_text(
+                f"-- rebac_cte {label}: status={o.status} latency_ms={o.latency_ns / 1e6:.3f}\n\n"
+                + "\n\n".join(notices) + "\n", encoding="utf-8")
+    _ = psycopg
+
+
+def state_mode(out: Path, cfg, checks, writes, step, reads, vacuum_tables_fn) -> int:   # type: ignore[no-untyped-def]
+    def measure(name: str) -> None:
+        reads(name, ["rebac_cte"])
+        record_stats(out, name)
+        capture_plans(out / name / "plans", checks)
+
+    def a_writes(name: str) -> None:
+        w = replace(cfg, raw=out / name, available=["rebac_cte"])
+        w.raw.mkdir()
+        step(name, lambda: bm.phase_writes(w, writes))
+
+    record_stats(out, "after_load")
+    measure("S1_fresh")
+    a_writes("A_writes")
+    measure("S2_after_writes")
+    step("vacuum_only", lambda: vacuum_tables_fn("VACUUM"))
+    measure("S3_after_vacuum")
+    a_writes("A_writes2")
+    measure("S4_after_writes2")
+    step("analyze_only", lambda: vacuum_tables_fn("ANALYZE"))
+    measure("S5_after_analyze")
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] state mode: done", flush=True)
+    return 0
+
+
+SESSION_VARIANTS = {"auto": "", "generic": "-c plan_cache_mode=force_generic_plan",
+                    "custom": "-c plan_cache_mode=force_custom_plan", "jit_off": "-c jit=off"}
+
+
+def plancache_mode(out: Path, cfg, checks, writes, step, reads) -> int:   # type: ignore[no-untyped-def]
+    import os
+
+    def passes(state: str) -> None:
+        for variant, options in SESSION_VARIANTS.items():
+            old = os.environ.get("PGOPTIONS")
+            os.environ["PGOPTIONS"] = options
+            try:
+                reads(f"{state}_{variant}", ["rebac_cte"])
+            finally:
+                if old is None:
+                    os.environ.pop("PGOPTIONS", None)
+                else:
+                    os.environ["PGOPTIONS"] = old
+        record_stats(out, state)
+
+    record_stats(out, "after_load")
+    passes("allvisible")
+    w = replace(cfg, raw=out / "A_writes", available=["rebac_cte"])
+    w.raw.mkdir()
+    step("A_writes", lambda: bm.phase_writes(w, writes))
+    passes("afterwrites")
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] plancache mode: done", flush=True)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scale", default="M")
     ap.add_argument("--shape", default="shallow_wide")
     ap.add_argument("--results-dir", type=Path, default=Path("results/rerun/investigation"))
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--mode", choices=["passes", "state", "plancache"], default="passes")
     args = ap.parse_args()
-    tag = f"{args.scale}_{args.shape}"
+    tag = f"{args.scale}_{args.shape}" + {"passes": "", "state": "_state", "plancache": "_plancache"}[args.mode]
     out = args.results_dir / tag
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} is not empty")
@@ -114,11 +236,12 @@ def main() -> int:
         step(name, lambda: bm.phase_reads(c, checks, [], []))
 
     def vacuum() -> None:
-        with connect("bench", autocommit=True) as conn:
-            for table in ("public.entities", "public.users", "public.groups", "public.objects",
-                          "public.relationship_tuples", "rebac_closure.closure", "rbac.roles", "rbac.permissions",
-                          "rbac.user_roles", "rbac.role_permissions"):
-                conn.execute(f"VACUUM (ANALYZE) {table}")                       # as benchmark.phase_load
+        vacuum_tables("VACUUM (ANALYZE)")                                      # as benchmark.phase_load
+
+    if args.mode == "state":
+        return state_mode(out, cfg, checks, writes, step, reads, vacuum_tables)
+    if args.mode == "plancache":
+        return plancache_mode(out, cfg, checks, writes, step, reads)
 
     reads("P1_rotated", built)
     reads("P2_rotated", built)
