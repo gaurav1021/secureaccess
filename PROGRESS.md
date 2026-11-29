@@ -39,6 +39,7 @@ Branch `rerun`, started from tag `report-v1` (the user's choice; `report-v1.1` d
 - `pytest`: **427 passed** (97.5 s), including the property-based tests at their configured example counts and the re-run harness tests.
 - `check_report_numbers.py --results-dir results/combined`: 37 tables regenerated from raw, 0 differ; 1,272 numbers in 45 units checked, 0 problems. `--results-dir results`: 33 tables, 0 differ (the Phase 7 tables still regenerate identically).
 - Every † in `report/report.md` belongs to L_cyclic.
+- **Clean-clone reproduction** (no benchmark, no database): `5b82d2f` cloned into an empty folder (`core.autocrlf=true`); only the README steps (venv, `pip install`, `secureaccess.analysis --results-dir results\combined`, `make_report_figures.py`, `build_report.py`, `check_report_numbers.py`, all with `--results-dir results\combined`). The check exited with 0 (37 tables, 0 differ; 0 number problems) and `git status` in the clone listed no modified or new files.
 
 ## 2026-11-28 — Phase 8: analysis, report, number check, reproduction
 
