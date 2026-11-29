@@ -2,7 +2,13 @@
 
 A relationship-based (Zanzibar-style) authorization engine in PostgreSQL. This is a graduate database-systems research proof of concept, not a replacement for Zanzibar, OpenFGA, SpiceDB, Entra ID or Okta.
 
-The report is `report/report.md`, generated from the committed benchmark results in `results/`. `PROGRESS.md` is the development log.
+The report is `report/report.md`, generated from the committed benchmark results in `results/combined/`. `PROGRESS.md` is the development log.
+
+The results are kept in three directories; nothing in an earlier one is ever changed:
+
+- `results/`: the Phase 7 run (all 16 configurations). The report tagged `report-v1` was built from it.
+- `results/rerun/`: the re-run of M_cyclic, XL_cyclic and XL_diamond_heavy with the fixed harness, plus the Strategy A plan-cache investigation (`results/rerun/investigation/`).
+- `results/combined/`: those three configurations from `results/rerun/` and the other 13 copied unchanged from `results/`. Its `manifest.json` records where each configuration came from and which harness produced it. The report tagged `report-v2` is built from it.
 
 ## Regenerating the tables, figures and report (no database needed)
 
@@ -16,27 +22,27 @@ Everything in the report can be regenerated from the committed raw results witho
    .\.venv\Scripts\python.exe -m pip install -e .
    ```
 
-2. Regenerate the tables and figures from `results/raw`, `results/env.json`, `results/logs` and `results/power_events.csv`:
+2. Regenerate the tables and figures from `results/combined` (its `raw/`, `env.json`, `manifest.json`, `logs/`, `power_events.csv` and `investigation/`):
 
    ```powershell
-   .\.venv\Scripts\python.exe -m secureaccess.analysis results
-   .\.venv\Scripts\python.exe scripts\make_report_figures.py --results results
+   .\.venv\Scripts\python.exe -m secureaccess.analysis --results-dir results\combined
+   .\.venv\Scripts\python.exe scripts\make_report_figures.py --results-dir results\combined
    ```
 
-   The first command writes `results/tables/*.md` and `results/figures/*.png`; the second writes `report/figures/` (three report figures and the values plotted in figure 3).
+   The first command writes `results/combined/tables/*.md` and `results/combined/figures/*.png`; the second writes `report/figures/` (three report figures and the values plotted in figure 3).
 
 3. Rebuild the report and check every number in it:
 
    ```powershell
-   .\.venv\Scripts\python.exe scripts\build_report.py --results results
-   .\.venv\Scripts\python.exe scripts\check_report_numbers.py
+   .\.venv\Scripts\python.exe scripts\build_report.py --results-dir results\combined
+   .\.venv\Scripts\python.exe scripts\check_report_numbers.py --results-dir results\combined
    ```
 
-   `build_report.py` fills `report/report_template.md` with numbers copied from the generated tables and writes `report/report.md`; numbers measured while the machine ran on battery are marked with a dagger. `check_report_numbers.py` regenerates every table from `results/raw` into a temporary directory and requires it to be identical to `results/tables/`, then checks that every number in the report appears in the source it cites. It exits with 0 when everything matches.
+   `build_report.py` fills `report/report_template.md` with numbers copied from the generated tables and writes `report/report.md`; numbers measured while the machine ran on battery are marked with a dagger. `check_report_numbers.py` regenerates every table from `results/combined/raw` (and the other inputs) into a temporary directory and requires it to be identical to `results/combined/tables/`, then checks that every number in the report appears in the source it cites. It exits with 0 when everything matches.
 
 4. Check that nothing changed: `git status` should list no modified files under `results/`, `report/figures/` or `report/report.md`.
 
-To build the report from another results directory (for example a new benchmark run written with `--out results2`), pass `--results results2` to the three scripts and to `secureaccess.analysis`.
+To build the report from another results directory, pass `--results-dir <dir>` to `secureaccess.analysis` and to the three scripts. `report-v1` was built with `--results-dir results`; on this branch that still reproduces its tables (`check_report_numbers.py --results-dir results` regenerates them identically), but the report template has since changed.
 
 ## Setting up the database (for tests and benchmarks)
 
@@ -150,7 +156,7 @@ The harness runs only against `secureaccess_bench`, and every configuration **re
 4. verifies that B and C still equal a full recomputation
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\run_benchmarks.py --profile full --scales S M --out results
+.\.venv\Scripts\python.exe scripts\run_benchmarks.py --profile full --scales S M --results-dir results\newrun
 .\.venv\Scripts\python.exe scripts\run_benchmarks.py --help
 ```
 
@@ -159,7 +165,7 @@ The harness runs only against `secureaccess_bench`, and every configuration **re
   - `smoke` runs the same phases with small counts, for testing the harness.
 - **Shapes:** `shallow_wide`, `deep_narrow`, `cyclic`, `diamond_heavy`.
 - **Scales:** S, M, L, XL, at about 10³, 10⁴, 10⁵ and 10⁶ tuples.
-- **Output, under `--out`:**
+- **Output, under `--results-dir`** (default `results/`; `--out` is an alias). Write a new run to a new directory:
   - `env.json`: machine, PostgreSQL settings, psycopg driver, git commit, profile, power state.
   - `raw/<scale>_<shape>/`: `load.csv`, `storage.csv`, `expressiveness.csv` and `verify.csv`, plus the gzip-compressed per-operation files `workload_checks`, `reads`, `writes`, `mixed` and `consistency` (`.csv.gz`).
   - `plans/<scale>_<shape>/`: `EXPLAIN (ANALYZE, BUFFERS)` output for representative operations, captured with session-level `auto_explain`.
@@ -173,6 +179,10 @@ The harness runs only against `secureaccess_bench`, and every configuration **re
 - **Analysis:** `.\.venv\Scripts\python.exe -m secureaccess.analysis <output-dir>` writes Markdown tables to `<output-dir>\tables\` and PNG figures to `<output-dir>\figures\`, from the raw CSVs only.
 - **Environment for meaningful timings:**
   - The harness refuses to start on battery power (`--allow-battery` overrides this and is recorded), and while a PostgreSQL setting waits for a restart.
-  - It records the power source only before and after each configuration; it does not watch it during one. In the committed run the laptop switched to battery several times; `results/power_events.csv` holds the Windows power events, and the report marks every affected number. Export the events after a run with `Get-WinEvent -FilterHashtable @{LogName='System'; Id=105}` and keep the harness's console output in `results/logs/run_<scale>.log` (the report's power overlay needs both).
+  - A power watchdog checks the power source every 30 s (`GetSystemPowerStatus`, which starts no process). If the machine switches to battery, the running configuration is cancelled, left unfinished (not recorded as infeasible), and the run exits with code 75; re-run the same command with `--resume` on mains power to run that configuration again from the start. Every reading change goes to `<results-dir>/power_log.csv`.
+  - The harness writes its console output to `<results-dir>/logs/run_<scales>.log` and the Windows power events (Kernel-Power event 105) of the run to `<results-dir>/power_events.csv`; the report's battery marks are computed from both.
+  - The Phase 7 run (`results/`) predates the watchdog: the laptop switched to battery several times during it, and the report marks every affected number.
+- **Combining runs:** `scripts\combine_results.py --base results --rerun results\rerun --out results\combined --configs M_cyclic XL_cyclic XL_diamond_heavy` builds a combined directory (copies only; the sources are not changed) and writes its `manifest.json`.
+- **Strategy A plan-cache investigation:** `scripts\investigate_phase_gap.py --scale M --shape shallow_wide [--mode passes|state|plancache]` runs the harness's phases on the benchmark database and writes to `results/rerun/investigation/`.
   - Keep the machine awake and close other heavy applications.
   - On hybrid CPUs (performance and efficiency cores) the Windows power mode affects latency. The active power plan and the CPU load are recorded before and after every configuration.

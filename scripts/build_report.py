@@ -99,10 +99,23 @@ class Report:
             return any(ph == q for (_s, _h, ph) in self.battery for q in phases)
         return any((scale, shape, q) in self.battery for q in phases)
 
+    def battery_configs(self, phase: str) -> list[str]:
+        """Configurations with any of these phases on battery (for an aggregate's note)."""
+        phases = phase.lstrip("*").split("|")
+        return sorted({f"{s}_{h}" for (s, h, ph) in self.battery if ph in phases},
+                      key=lambda t: (SCALES.index(t.split("_")[0]), t))
+
+    def aggregate_note(self, phase: str) -> str:
+        cfgs = self.battery_configs(phase)
+        return (f"*Note: these totals include phases that ran partly on battery ({', '.join(cfgs)}); the "
+                f"per-configuration tables mark those numbers with {DAGGER}.*" if cfgs else "")
+
     def mark(self, cell: str, scale: str, shape: str, phase: str | None) -> str:
         """Dagger after a measured number: a numeric cell gets one at the end; a status list such as
-        "timeout=20, depth_limit=1" gets one after each count. Labels (e.g. "rep 0") are left alone."""
-        if not phase or not self.on_battery(scale, shape, phase):
+        "timeout=20, depth_limit=1" gets one after each count. Labels (e.g. "rep 0") are left alone.
+        Aggregates over configurations (phase starting with "*") get no dagger; render() adds one
+        note under the table instead."""
+        if not phase or phase.startswith("*") or not self.on_battery(scale, shape, phase):
             return cell
         if num(cell) is not None:
             return cell + DAGGER
@@ -115,11 +128,15 @@ class Report:
         """Caption (with the citation) + a Markdown table of `columns` copied from `rows`."""
         lines = [f"{caption} {self.src(name, *filt)}", "",
                  "| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
+        aggregate: set[str] = set()
         for r in rows:
             ph = phase(r) if callable(phase) else phase
+            if ph and ph.startswith("*"):
+                aggregate.update(ph.lstrip("*").split("|"))
             cells = [self.mark(r.get(c, ""), r.get("scale", ""), r.get("shape", ""), ph) for c in columns]
             lines.append("| " + " | ".join(cells) + " |")
-        return "\n".join(lines)
+        note = self.aggregate_note("*" + "|".join(sorted(aggregate))) if aggregate else ""
+        return "\n".join(lines) + (f"\n\n{note}" if note else "")
 
 
 # --- the context: every placeholder ------------------------------------------------------------
@@ -170,7 +187,8 @@ def context(rep: Report) -> dict[str, str]:
     # correctness
     vt = t("verification_totals")
     reads, mixed = vt.one(phase="reads"), vt.one(phase="mixed")
-    ar, am = (lambda v: rep.mark(v, "", "", "*reads")), (lambda v: rep.mark(v, "", "", "*mixed"))
+    ar = am = (lambda v: v)                    # aggregates: no dagger (see vtotals_battery_note)
+    c["vtotals_battery_note"] = rep.aggregate_note("*reads|mixed")
     c.update(reads_checks_run=ar(reads["checks_run"]), reads_compared=ar(reads["compared"]),
              reads_mismatches=ar(reads["mismatches"]), reads_not_compared=ar(reads["not_compared"]) or "none",
              mixed_checks_run=am(mixed["checks_run"]), mixed_compared=am(mixed["compared"]),
@@ -304,8 +322,8 @@ def context(rep: Report) -> dict[str, str]:
         "over_limit_totals", "Table: writes labelled over_limit, per strategy.",
         ["strategy", "completed", "over_limit", "after_undo_retry"], olt.rows, "*writes|mixed")
     total_row = olt.one(strategy="all")
-    c["over_limit_total"] = rep.mark(total_row["over_limit"], "", "", "*writes|mixed")
-    c["over_limit_after"] = rep.mark(total_row["after_undo_retry"], "", "", "*writes|mixed")
+    c["over_limit_total"] = total_row["over_limit"]
+    c["over_limit_after"] = total_row["after_undo_retry"]
     c["over_limit_all_after"] = "all" if total_row["over_limit"] == total_row["after_undo_retry"] else "not all"
     no_a = not any(r["strategy"] == "rebac_cte" for r in olt.rows)
     c["over_limit_a_sentence"] = ("No Strategy A write exceeded the limit." if no_a else
@@ -324,7 +342,8 @@ def context(rep: Report) -> dict[str, str]:
     c["src_over_limit"] = rep.src("over_limit_totals")
     c["src_undo"] = rep.src("undo_retries")
     timeouts = t("status_totals").one(phase="writes")
-    c["write_timeouts"] = rep.mark(timeouts.get("timeout", "") or "0", "", "", "*writes")
+    c["write_timeouts"] = timeouts.get("timeout", "") or "0"
+    c["writes_battery_note"] = rep.aggregate_note("*writes|mixed")
     c["src_status_writes"] = rep.src("status_totals", "writes")
 
     # storage and builds
@@ -377,7 +396,7 @@ def context(rep: Report) -> dict[str, str]:
     c["cross_common"] = common
     cbs = t("crossover_bracket_summary")
     hit_common = cbs.where(bracket_kind="conservative", bracket=common)
-    c["n_cross_common"] = rep.mark(hit_common[0]["configurations"], "", "", "*mixed") if hit_common else "0"
+    c["n_cross_common"] = hit_common[0]["configurations"] if hit_common else "0"
     c["src_cross_summary"] = rep.src("crossover_bracket_summary", "conservative")
     c["table_cross_summary"] = rep.render(
         "crossover_bracket_summary", "Table: how many configurations fall in each crossover bracket.",
@@ -410,17 +429,13 @@ def context(rep: Report) -> dict[str, str]:
         cfgs = {(x["scale"], x["shape"]) for x in per_cfg.where(strategy=r["strategy"], isolation=r["isolation"])}
         return "consistency" if any(rep.on_battery(s, h, "consistency") for s, h in cfgs) else None
 
-    lines = []
-    for r in co.rows:
-        ph = cons_phase(r)
-        row = {**r, "scale": "", "shape": ""}
-        mark = (lambda v: v + DAGGER if ph and num(v) is not None else v)
-        lines.append({k: (mark(v) if k not in ("strategy", "isolation") else v) for k, v in row.items()})
+    lines = [{**r, "scale": "", "shape": ""} for r in co.rows]
+    cons_batt = any(cons_phase(r) for r in co.rows)
     hdr = ["strategy", "isolation", "configurations", "checks_started_after_commit", "allow_after_commit",
            "max_first_deny_after_commit_ms", "new_transaction_allow", "not_ok"]
     c["table_consistency"] = rep.render(
         "summary_consistency", "Table: the consistency experiment, summed over the configurations where it ran.",
-        hdr, lines, None)
+        hdr, lines, "*consistency" if cons_batt else None)
     rc_zero = all(num(r["allow_after_commit"]) == 0 for r in co.where(isolation="read committed"))
     rr_all = all(r["allow_after_commit"] == r["checks_started_after_commit"] for r in co.where(isolation="repeatable read"))
     c["consistency_sentence"] = (
@@ -429,7 +444,104 @@ def context(rep: Report) -> dict[str, str]:
         + ("Under REPEATABLE READ, every such check returned ALLOW: the reader keeps the snapshot of its "
            "transaction's first statement." if rr_all else
            "Under REPEATABLE READ not every check after the commit returned ALLOW."))
+    v2_context(rep, c)
     return c
+
+
+def v2_context(rep: Report, c: dict[str, str]) -> None:
+    """report-v2: provenance of a combined results directory, the timeout reclassification, the
+    Strategy A plan-cache investigation and the crossover per plan mode."""
+    t = rep.t
+    tables_dir = rep.results / "tables"
+    manifest_path = rep.results / "manifest.json"
+    import json
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    if (tables_dir / "provenance.md").exists():
+        pv = t("provenance")
+        c["table_provenance"] = rep.render(
+            "provenance", "Table: where each configuration's results come from.",
+            ["configuration", "run", "source", "status", "harness_commit", "harness"], pv.rows, None)
+        rerun = [r["configuration"] for r in pv.rows if r["run"] == "rerun"]
+        c["rerun_configs"] = ", ".join(rerun) or "none"
+    else:
+        c["table_provenance"] = "*All configurations come from one run (no manifest).*"
+        c["rerun_configs"] = "none"
+    c["reclassified"] = "yes" if manifest.get("reclassify_over_limit_writes") else "no"
+    olt = t("over_limit_totals")
+    c["reclassified_total"] = olt.one(strategy="all")["over_limit"]
+    c["reclass_sentence"] = (
+        "In this report every completed write whose client-side time exceeded the limit is counted as a "
+        "timeout, in every configuration alike (reclassified), so the write results of the Phase 7 "
+        "configurations and of the re-run are comparable; their raw durations are kept in the over_limit "
+        "tables below." if manifest.get("reclassify_over_limit_writes") else
+        "These writes are reported as completed (status ok), with their full latency, and labelled over_limit.")
+
+    # investigation
+    inv = tables_dir / "investigation.md"
+    if inv.exists():
+        ip = t("investigation")
+        cfg = ip.rows[0]
+        tag = f"{cfg['scale']}_{cfg['shape']}"
+        c["inv_cfg"] = tag
+        step = {r["step"]: r for r in ip.rows}
+        for k in ("P1_rotated", "P2_rotated", "P3_A_alone", "P4_rotated", "P5_rotated", "P6_A_alone", "mixed_A",
+                  "P7_rotated", "P8_A_alone"):
+            c[f"inv_{k}"] = step[k]["A_mixed_checks_ms"]
+        c["inv_P2_over_P1"] = step["P2_rotated"]["A_over_P1"]
+        bc = [num(r[k]) for r in ip.rows for k in ("B_median_ms", "C_median_ms") if num(r[k]) is not None]
+        c["inv_bc_lo"] = f"{min(bc):.3f}" if bc else ""
+        c["inv_bc_hi"] = f"{max(bc):.3f}" if bc else ""
+        c["table_investigation"] = rep.render(
+            "investigation", f"Table: the three candidate causes at {tag} (median check latency, ms; same checks).",
+            ["step", "A_median_ms", "B_median_ms", "C_median_ms", "A_mixed_checks_ms", "A_over_P1"], ip.rows, None)
+        c["src_inv"] = rep.src("investigation")
+        st = t("investigation_state")
+        sr = {r["step"]: r for r in st.rows}
+        for k in sr:
+            c[f"st_{k}"] = sr[k]["A_median_ms"]
+            c[f"st_{k}_vis"] = f"{sr[k]['relallvisible']} of {sr[k]['relpages']}"
+        c["table_inv_state"] = rep.render(
+            "investigation_state", "Table: VACUUM versus ANALYZE (A alone; median check latency, ms; the tuple "
+            "table's pages and all-visible pages).",
+            ["step", "preceded_by", "A_median_ms", "relpages", "relallvisible", "n_dead_tup"], st.rows, None)
+        c["src_inv_state"] = rep.src("investigation_state")
+        pc = t("investigation_plancache")
+        av = next(r for r in pc.rows if r["state"].startswith("after VACUUM"))
+        aw = next(r for r in pc.rows if r["state"] == "after writes")
+        for pre, r in (("pc_vis", av), ("pc_wr", aw)):
+            for k in ("auto_ms", "generic_ms", "custom_ms", "jit_off_ms", "custom_over_generic"):
+                c[f"{pre}_{k}"] = r[k]
+        c["table_inv_plancache"] = rep.render(
+            "investigation_plancache", "Table: plan reuse versus re-planning (A alone; median check latency, ms).",
+            ["state", "auto_ms", "generic_ms", "custom_ms", "jit_off_ms", "custom_over_generic"], pc.rows, None)
+        c["src_inv_pc"] = rep.src("investigation_plancache")
+        c["inv_raw"] = f"{rep.rel}/investigation/"
+    # crossover per plan mode (crossover_bracket_summary)
+    cbs = t("crossover_bracket_summary")
+
+    def brackets(kind: str, lists: bool = True) -> str:
+        """Prose for one bracket kind: the "between" brackets first (the ratios where A becomes the
+        fastest), then configurations where A is fastest at no ratio, then those not comparable."""
+        rows = cbs.where(bracket_kind=kind)
+
+        def n(r: dict[str, str], first: bool) -> str:
+            k = r["configurations"]
+            word = (" configuration" if k == "1" else " configurations") if first else ""
+            return f"{k}{word}" + (f" ({r['which']})" if lists else "")
+        between = [r for r in rows if r["bracket"].startswith("between")]
+        parts = [" and ".join(f"{r['bracket']} in {n(r, i == 0)}" for i, r in enumerate(between))]
+        for r in rows:
+            if r["bracket"].startswith("A fastest at no ratio"):
+                parts.append(f"A is the fastest at no ratio in {n(r, True)}")
+            elif r["bracket"].startswith("n/a"):
+                parts.append(f"{n(r, True)} cannot be compared (fewer than two strategies completed)")
+        return "; ".join(p for p in parts if p)
+    c["cross_reuse_list"] = brackets("measured")
+    c["cross_replan_list"] = brackets("conservative")
+    c["cross_reuse_short"] = brackets("measured", lists=False)
+    c["cross_replan_short"] = brackets("conservative", lists=False)
+    c["src_cross_measured"] = rep.src("crossover_bracket_summary", "measured")
+    c["src_cross_conservative"] = rep.src("crossover_bracket_summary", "conservative")
 
 
 def verdicts(rep: Report, c: dict[str, str]) -> None:

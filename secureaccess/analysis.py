@@ -235,15 +235,21 @@ def phase_gap(reads: pd.DataFrame, mixed: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def tables_phase_gap(reads: pd.DataFrame, mixed: pd.DataFrame, out: Path) -> pd.DataFrame:
+def tables_phase_gap(reads: pd.DataFrame, mixed: pd.DataFrame, out: Path, explained: bool = False) -> pd.DataFrame:
+    """explained: the results directory holds the plan-cache investigation (investigation/), which
+    explains the difference; the note then says so."""
     t = phase_gap(reads, mixed)
+    cause = ("Cause (investigation*.md): PostgreSQL re-plans Strategy A's queries on every call right after VACUUM "
+             "(all pages all-visible) and reuses a generic plan after writes; the reads phase ran right after "
+             "VACUUM ANALYZE, the mixed phase after the write phase." if explained else
+             "The cause of the difference was not determined.")
     write_table(out, "phase_gap", "Same checks, two phases: median check latency in the reads and mixed phases", [
         "checks: distinct checks the mixed phase ran (the first checks of the workload list); reads_median_ms is "
         "the reads-phase median over those same checks (all repetitions); mixed_median_ms over the mixed-phase "
         "executions with no write pending, all ratios. reads_over_mixed > 1: the check ran faster in the mixed phase.",
         "The two phases differ in order (reads run first, right after VACUUM ANALYZE; mixed runs after the write "
         "phase) and in connection use (reads interleave three connections in blocks of 250 operations; each mixed "
-        "sequence uses one connection). The cause of the difference was not determined.",
+        "sequence uses one connection). " + cause,
     ], t)
     return t
 
@@ -1044,6 +1050,72 @@ INVESTIGATION_STEPS = ["P1_rotated", "P2_rotated", "P3_A_alone", "P4_rotated", "
                        "mixed_A", "P7_rotated", "P8_A_alone"]
 
 
+def _a_median(step_dir: Path) -> float:
+    r = _read(step_dir, "reads")
+    if r is None:
+        return float("nan")
+    r = r[(r.op == "check") & (r.status == "ok") & (r.strategy == "rebac_cte")]
+    return float((r.latency_ns / 1e6).median()) if len(r) else float("nan")
+
+
+STATE_STEPS = ["S1_fresh", "S2_after_writes", "S3_after_vacuum", "S4_after_writes2", "S5_after_analyze"]
+STATE_BEFORE = {"S1_fresh": "load (VACUUM ANALYZE)", "S2_after_writes": "A's write pairs",
+                "S3_after_vacuum": "VACUUM only", "S4_after_writes2": "A's write pairs",
+                "S5_after_analyze": "ANALYZE only"}
+
+
+def tables_investigation_state(root: Path, out: Path) -> None:
+    """--mode state: A's median per step, with the tuple table's pages and all-visible pages."""
+    rows = []
+    for cfg_dir in sorted(p for p in root.iterdir() if p.is_dir() and p.name.endswith("_state")):
+        scale, shape = cfg_dir.name.removesuffix("_state").split("_", 1)
+        stats = pd.read_csv(cfg_dir / "stats.csv")
+        stats = stats[stats.table == "public.relationship_tuples"]
+        for step in STATE_STEPS:
+            st = stats[stats.step == step]
+            rows.append({"scale": scale, "shape": shape, "step": step, "preceded_by": STATE_BEFORE[step],
+                         "A_median_ms": _a_median(cfg_dir / step),
+                         "relpages": int(st.relpages.iloc[0]) if len(st) else pd.NA,
+                         "relallvisible": int(st.relallvisible.iloc[0]) if len(st) else pd.NA,
+                         "n_dead_tup": int(st.n_dead_tup.iloc[0]) if len(st) else pd.NA,
+                         "n_mod_since_analyze": int(st.n_mod_since_analyze.iloc[0]) if len(st) else pd.NA})
+    if not rows:
+        return
+    t = pd.DataFrame(rows)
+    for col in ("relpages", "relallvisible", "n_dead_tup", "n_mod_since_analyze"):
+        t[col] = pd.array(t[col], dtype="Int64")
+    write_table(out, "investigation_state", "Strategy A: VACUUM versus ANALYZE (A alone, median check latency, ms)", [
+        "scripts/investigate_phase_gap.py --mode state. Each step is an A-alone reads pass (every check once) "
+        "after the action in preceded_by. relpages, relallvisible, n_dead_tup, n_mod_since_analyze: "
+        "public.relationship_tuples in pg_class / pg_stat_user_tables at that step (pg_class is updated only by "
+        "VACUUM and ANALYZE, so it does not show pages that later writes made not-all-visible).",
+    ], t)
+
+
+PLANCACHE_VARIANTS = {"auto": "auto (as benchmarked)", "generic": "plan_cache_mode = force_generic_plan",
+                      "custom": "plan_cache_mode = force_custom_plan", "jit_off": "jit = off"}
+
+
+def tables_investigation_plancache(root: Path, out: Path) -> None:
+    """--mode plancache: A's median per session setting, in the two database states."""
+    rows = []
+    for cfg_dir in sorted(p for p in root.iterdir() if p.is_dir() and p.name.endswith("_plancache")):
+        scale, shape = cfg_dir.name.removesuffix("_plancache").split("_", 1)
+        for state, label in (("allvisible", "after VACUUM ANALYZE (all-visible)"), ("afterwrites", "after writes")):
+            row: dict[str, object] = {"scale": scale, "shape": shape, "state": label}
+            for variant in PLANCACHE_VARIANTS:
+                row[f"{variant}_ms"] = _a_median(cfg_dir / f"{state}_{variant}")
+            row["custom_over_generic"] = row["custom_ms"] / row["generic_ms"]      # type: ignore[operator]
+            rows.append(row)
+    if not rows:
+        return
+    write_table(out, "investigation_plancache", "Strategy A: plan reuse versus re-planning (A alone, median, ms)", [
+        "scripts/investigate_phase_gap.py --mode plancache. Session settings, set only for the investigation's "
+        "own connections: " + "; ".join(f"{k} = {v}" for k, v in PLANCACHE_VARIANTS.items()) + ". "
+        "generic = one plan reused for every call; custom = re-planned on every call.",
+    ], pd.DataFrame(rows))
+
+
 def tables_investigation(results: Path, out: Path) -> None:
     """Strategy A phase-gap investigation (scripts/investigate_phase_gap.py): median check latency
     per step on the same checks. A_mixed_checks_ms restricts every step to the checks the mixed
@@ -1051,8 +1123,10 @@ def tables_investigation(results: Path, out: Path) -> None:
     root = results / "investigation"
     if not root.exists():
         return
+    tables_investigation_state(root, out)
+    tables_investigation_plancache(root, out)
     rows = []
-    for cfg_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+    for cfg_dir in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.endswith(("_state", "_plancache"))):
         scale, shape = cfg_dir.name.split("_", 1)
         steps = pd.read_csv(cfg_dir / "steps.csv") if (cfg_dir / "steps.csv").exists() else pd.DataFrame()
         mixed = _read(cfg_dir / "mixed_A", "mixed")
@@ -1223,7 +1297,8 @@ def analyze(results: Path) -> list[Path]:
     if not mixed.empty:
         tot = tables_mixed(mixed, tables, mixed_ops_by_scale(results))
         figure_mixed(tot, figs)
-        gap = tables_phase_gap(reads, mixed, tables) if not reads.empty else None
+        gap = (tables_phase_gap(reads, mixed, tables, explained=(results / "investigation").exists())
+               if not reads.empty else None)
         summary_mixed(tot, tables, gap)
         tables_crossover_bracket(gap, tot, tables)
     tables_over_limit(writes, mixed, statement_timeout_s(results), tables)
