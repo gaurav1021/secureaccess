@@ -158,11 +158,18 @@ def test_switch_to_battery_abandons_the_configuration_and_resume_reruns_it(tmp_p
     out = tmp_path / "rerun"
     started = time.monotonic()
     battery = threading.Event()
-    threading.Timer(2.0, battery.set).start()            # 2 s in: the configuration is loading or reading
+    running_since: list[float] = []
 
     def probe() -> dict:
+        # switch to battery 1 s after the configuration started (its guard is set while it runs)
+        if benchmark.GUARD is not None and not running_since:
+            running_since.append(time.monotonic())
+        if running_since and time.monotonic() - running_since[0] > 1.0 and not resumed.is_set():
+            battery.set()
         on_ac = not battery.is_set()
         return {"on_ac": on_ac, "battery_percent": 100 if on_ac else 99, "power_scheme": "Balanced"}
+
+    resumed = threading.Event()
 
     with pytest.raises(SystemExit) as exc:
         benchmark.run(out, tiny_profile, ["S"], ["shallow_wide"], list(benchmark.STRATEGIES),
@@ -181,6 +188,7 @@ def test_switch_to_battery_abandons_the_configuration_and_resume_reruns_it(tmp_p
     with pytest.raises(SystemExit):                                              # still on battery: refuses
         benchmark.run(out, tiny_profile, ["S"], ["shallow_wide"], list(benchmark.STRATEGIES), resume=True,
                       power_probe=probe, power_poll_s=0.2)
+    resumed.set()
     battery.clear()
     benchmark.run(out, tiny_profile, ["S"], ["shallow_wide"], list(benchmark.STRATEGIES), resume=True,
                   power_probe=probe, power_poll_s=0.2)
